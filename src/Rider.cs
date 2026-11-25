@@ -306,7 +306,7 @@ namespace Kapsula
                 double w = (state == 0 ? sw.Target : CompactWidth()) + 2 * Ear;
                 double cw = compactHost.ActualWidth > 0 ? compactHost.ActualWidth : w;
                 double x = petByCover ? BaseW / 2 + w / 2 - (cw - p.X) : BaseW / 2 - w / 2 + p.X;   // танцует — справа, иначе слева
-                pt = new Point(x + off.X, (pillH - 9 * PetPx) / 2);
+                pt = new Point(x + off.X, (RestH - 9 * PetPx) / 2);
                 return true;
             }
             catch { return false; }
@@ -1059,7 +1059,7 @@ namespace Kapsula
                 ClaudeAfter(2500, delegate { moveTo(TestDY + 150); });
                 ClaudeAfter(4300, delegate { pinned = true; ShowPage(PHome); SetState(2); });
                 ClaudeAfter(6300, delegate { pinned = false; SetState(0); });
-                ClaudeAfter(7800, delegate { Rect wa = WorkDip(); moveTo(wa.Bottom - pillH * Scale - 40); });
+                ClaudeAfter(7800, delegate { Rect wa = WorkDip(); moveTo(wa.Bottom - RestH * Scale - 40); });
                 ClaudeAfter(9400, delegate { pinned = true; SetState(2); });
                 ClaudeAfter(11800, delegate { pinned = false; SetState(0); });
                 ClaudeAfter(13400, delegate { Attach(true); });

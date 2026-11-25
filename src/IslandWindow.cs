@@ -179,7 +179,7 @@ namespace Kapsula
             DiscordVoiceInit();   // звонки Discord напрямую — от плагина Kapsula в Discord
             ShotWatchStart();     // снимок экрана в папке «Снимки экрана» — зверёк щурится от вспышки
             NetWatchStart();      // пропал интернет — зверёк встревожен, вернулся — радуется
-            { double pw, ph; if (double.TryParse(Store.Get("pillW"), out pw)) pillExtraW = Math.Max(0, Math.Min(240, pw)); if (double.TryParse(Store.Get("pillH"), out ph)) pillH = Math.Max(CH, Math.Min(60, ph)); }
+            { double pw, ph; if (double.TryParse(Store.Get("pillW"), out pw)) pillExtraW = Math.Max(0, Math.Min(240, pw)); if (double.TryParse(Store.Get("pillH"), out ph)) pillOwnH = Math.Max(CH, Math.Min(60, ph)); }
             ShowNotifications = Store.Get("notifications") == "1";
             int mi;
             MonitorIndex = int.TryParse(Store.Get("monitor"), out mi) ? mi : -1;
@@ -726,7 +726,7 @@ namespace Kapsula
 
             expandedHost = new Grid { Width = EW, Height = EH, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top, RenderTransform = expandScale, RenderTransformOrigin = new Point(0.5, 0), Opacity = 0, IsHitTestVisible = false };
             miniHost = new Grid { Width = MW, Height = MH, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top, RenderTransform = miniScale, RenderTransformOrigin = new Point(0.5, 0), Opacity = 0, IsHitTestVisible = false };
-            compactHost = new Grid { Height = pillH, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top };
+            compactHost = new Grid { Height = RestH, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top };
             var cardScale = new ScaleTransform(1, 1);
             var cmdScale = new ScaleTransform(1, 1);
             var cardTg = new TransformGroup(); cardTg.Children.Add(cardScale); cardTg.Children.Add(cardShift);   // сдвиг — карточка опускается в панель
@@ -7538,7 +7538,7 @@ namespace Kapsula
                 double dist = 9999, speed = 0;
                 if (Native.GetCursorPos(out pt))
                 {
-                    double ex = Left + (BaseW / 2 - sw.X / 2 + Ear + 12 + 12) * Scale, ey = Top + pillH / 2 * Scale;
+                    double ex = Left + (BaseW / 2 - sw.X / 2 + Ear + 12 + 12) * Scale, ey = Top + RestH / 2 * Scale;
                     double dx = pt.X / dpi - ex, dy = pt.Y / dpi - ey;
                     dist = Math.Sqrt(dx * dx + dy * dy);
                     sx = dx > 70 ? 1 : dx < -70 ? -1 : 0;
@@ -8806,9 +8806,11 @@ namespace Kapsula
         // -------------------------------------------- положение, автоскрытие
         void PlaceWindow()
         {
-            if (detached) { PlaceDetached(false); return; }   // отцеплен — стоит там, где его оставили
             var all = WF.Screen.AllScreens;
             WF.Screen scr = MonitorIndex >= 0 && MonitorIndex < all.Length ? all[MonitorIndex] : WF.Screen.PrimaryScreen;
+            onPrimary = scr.Primary;   // верхняя полоса dock.txt — только на главном мониторе (UpdateBar)
+            if (detached) { PlaceDetached(false); return; }   // отцеплен — стоит там, где его оставили
+            // у верхнего края самого монитора (Bounds), а не рабочей области: под полосой dock.txt рабочая область начинается на 26 ниже
             Left = scr.Bounds.X / dpi + (scr.Bounds.Width / dpi - Width) / 2;
             Top = scr.Bounds.Y / dpi + TestDY;
         }
@@ -8821,6 +8823,7 @@ namespace Kapsula
             MonitorIndex = idx;
             Store.Set("monitor", idx.ToString());
             PlaceWindow();
+            UpdateBar();
         }
 
         public void SetLyricOffset(double v)
@@ -9120,15 +9123,17 @@ namespace Kapsula
         }
 
         // ------------------------------------------------- физика и геометрия
-        // Своя форма капсулы: шире на pillExtraW точек и выше (pillH вместо 34) — настраивается в «Внешнем виде»
-        double pillH = CH, pillExtraW;
+        // Своя форма капсулы: шире на pillExtraW точек и выше (pillOwnH вместо 34) — настраивается в «Внешнем виде»
+        double pillOwnH = CH, pillExtraW;
         public double PillExtraW { get { return pillExtraW; } }
-        public double PillH { get { return pillH; } }
+        public double PillH { get { return pillOwnH; } }   // своя высота из настроек — та, что на ползунке
+        // Высота капсулы в покое сейчас: под верхней полосой dock.txt — ровно её высота на экране (CoreHub.RestHeight), иначе своя
+        double RestH { get { return CoreHub.RestHeight(barFit, pillOwnH, Scale); } }
         public void SetPillSize(double extraW, double h, bool save)
         {
-            pillExtraW = Math.Max(0, Math.Min(240, extraW)); pillH = Math.Max(CH, Math.Min(60, h));
-            if (compactHost != null) compactHost.Height = pillH;
-            if (save) { Store.Set("pillW", ((int)pillExtraW).ToString()); Store.Set("pillH", ((int)pillH).ToString()); }
+            pillExtraW = Math.Max(0, Math.Min(240, extraW)); pillOwnH = Math.Max(CH, Math.Min(60, h));
+            if (compactHost != null) compactHost.Height = RestH;
+            if (save) { Store.Set("pillW", ((int)pillExtraW).ToString()); Store.Set("pillH", ((int)pillOwnH).ToString()); }
             if (state != 0) SetState(0); else SetTargets();
             RenderCompact();
         }
@@ -9158,14 +9163,15 @@ namespace Kapsula
         {
             sw.Target = StateW();
             sh.Target = StateH();
-            sr.Target = state == 2 ? ER : (state == 1 ? MR : (state == 0 ? CR * pillH / CH : 8));
+            sr.Target = state == 2 ? ER : (state == 1 ? MR : (state == 0 ? CR * RestH / CH : 8));
             for (int i = 0; i < so.Length; i++) so[i].Target = state == i ? 1 : 0;
             // В полноэкранной программе остров спрятан, но выглядывает на несколько секунд при смене трека (fsPeekUntil).
             bool fsHide = hiddenFs && unchecked(Environment.TickCount - fsPeekUntil) >= 0;
             bool hide = (fsHide || autoHidden) && state == 0;
-            sy.Target = hide && !detached ? -(pillH + 44) : 0;   // с запасом на волну нижнего края
+            sy.Target = hide && !detached ? -(RestH + 44) : 0;   // с запасом на волну нижнего края
             sFade.Target = hide && detached ? 0 : 1;              // отцепленному некуда уезжать — он тает
             FloatTargets();                                       // отцепленный: приподняться, чтобы панель влезла
+            HubShareIsland();                                     // ширина и раскрытие — для выреза в полосе dock.txt
             Wake();
         }
 
@@ -9176,7 +9182,7 @@ namespace Kapsula
 
         double StateH()
         {
-            switch (state) { case 1: return MH; case 2: return ExpandedH(); case 3: return cardHeight; case 4: return CmdH(); default: return pillH; }   // высота карточки — по её тексту (FitCard, ShowBudsCard)
+            switch (state) { case 1: return MH; case 2: return ExpandedH(); case 3: return cardHeight; case 4: return CmdH(); default: return RestH; }   // высота карточки — по её тексту (FitCard, ShowBudsCard)
         }
 
         // Высота строки ввода со списком: строки бывают в две-четыре строки текста — меряем сам список.
@@ -9665,7 +9671,9 @@ namespace Kapsula
             if (!Native.GetCursorPos(out pt)) return;
             double x = (pt.X / dpi - Left) / Scale, y = (pt.Y / dpi - Top) / Scale, cx = BaseW / 2;
             int now = Environment.TickCount;
-            if ((AutoHide || appHide) && !detached || GamerMode)   // отцепленному некуда прятаться за край — автоскрытие для него не действует
+            // Отцепленному некуда прятаться за край — автоскрытие для него не действует. В вырезе верхней полосы dock.txt (barFit)
+            // тоже: уехавший остров оставил бы в полосе дыру, а ниже полосы он и так не выступает
+            if ((AutoHide || appHide) && !detached && !barFit || GamerMode)
             {
                 // Автоскрытие (всегда или только в выбранных программах): остров уезжает за край и возвращается, когда курсор у верхней кромки или есть что показать.
                 // В игровом режиме курсор остров не достаёт — только уведомления, таймер, запись и загрузки.
@@ -9817,7 +9825,7 @@ namespace Kapsula
             bool stickerOn = stickerFrames != null && claudeState == 0 && !petProp;
             if (stickerOn) claudeDot.Visibility = Visibility.Collapsed;
             stickerImg.Visibility = stickerOn && plain && (PetIsCharacter() || PetDancing()) ? Visibility.Visible : Visibility.Collapsed;   // там же, где был бы зверёк
-            stickerImg.Height = Math.Min(pillH - 6, 40);
+            stickerImg.Height = Math.Min(RestH - 6, 40);
             int unread = unreadDiscord + unreadSteam;
             unreadBadge.Visibility = unread > 0 && plain ? Visibility.Visible : Visibility.Collapsed;
             unreadText.Text = unread > 99 ? "99+" : unread.ToString();

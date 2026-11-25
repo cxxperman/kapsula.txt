@@ -131,7 +131,7 @@ namespace Kapsula
                     holdOpenUntil = Environment.TickCount + 60000;
                 }
                 Rect sc = ScreenDip();
-                double l = dragL + dx, t = Math.Max(sc.Top, Math.Min(sc.Bottom - pillH * Scale, dragT + dy));
+                double l = dragL + dx, t = Math.Max(sc.Top, Math.Min(sc.Bottom - RestH * Scale, dragT + dy));
                 Left = l; Top = t;
                 se.Target = t - sc.Top < SnapTop ? 1 : 0;   // у верхнего края уши вырастают — отпустите, и он встанет на место
                 Wake();
@@ -160,7 +160,7 @@ namespace Kapsula
             double pillW = CompactWidth() * Scale, cx = Left + Width / 2, top = Top;
             if (cx - pillW / 2 < wa.Left + SnapEdge) cx = wa.Left + EdgeGap + pillW / 2;
             if (cx + pillW / 2 > wa.Right - SnapEdge) cx = wa.Right - EdgeGap - pillW / 2;
-            if (top + pillH * Scale > wa.Bottom - SnapEdge) top = wa.Bottom - EdgeGap - pillH * Scale;
+            if (top + RestH * Scale > wa.Bottom - SnapEdge) top = wa.Bottom - EdgeGap - RestH * Scale;
             if (top < wa.Top + EdgeGap) top = wa.Top + EdgeGap;
             detFx = (cx - wa.Left) / wa.Width; detFy = (top - wa.Top) / wa.Height;
             Store.Set("islandPos", detFx.ToString("0.####", CultureInfo.InvariantCulture) + ";" + detFy.ToString("0.####", CultureInfo.InvariantCulture));

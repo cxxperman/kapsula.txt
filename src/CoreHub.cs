@@ -145,11 +145,27 @@ namespace Kapsula
             island = w;
             Describe();
             link = new HubLink("kapsula", "kapsula.txt", Updater.CurrentText, TestPort > 0 ? TestPort : HubLink.DefaultPort);
-            link.Topics = new string[] { "hub.theme" };
-            link.Commands = new string[] { "settings.set", "show", Family.NotifyCommand, "media.toggle", "media.prev", "media.next", "media.seek" };
+            link.Topics = new string[] { "hub.theme", DockSettings };
+            link.Commands = new string[] { "settings.set", "show", Family.NotifyCommand, "media.toggle", "media.prev", "media.next", "media.seek", MenuRun };
             link.OnCommand = Command;
+            // Связь пропала — полосы dock.txt для нас больше нет: остров возвращается к своей высоте. Назначается до Family:
+            // она оборачивает этот обработчик своим
+            link.OnStatus = delegate(bool on)
+            {
+                if (on) return;
+                dockBar = false;
+                island.Dispatcher.BeginInvoke(new Action(delegate { island.UpdateBar(); }));
+            };
             link.OnState = delegate(string topic, object data, string from)
             {
+                if (topic == DockSettings)
+                {
+                    // dock.txt отключился — хаб присылает его состояние как null: полосы нет
+                    if (from != "dock") return;
+                    dockBar = TopBarOn(data);
+                    island.Dispatcher.BeginInvoke(new Action(delegate { island.UpdateBar(); }));
+                    return;
+                }
                 if (topic != "hub.theme") return;
                 var theme = data as Dictionary<string, object>;
                 object reduced = null;
@@ -165,7 +181,7 @@ namespace Kapsula
             // Настройки меняют и в окне Kapsula, и горячими клавишами — проще сверяться раз в пару секунд, чем ловить каждое место.
             // Быстрые действия и сочетания клавиш — так же: Family отправляет их, только если что-то поменялось
             timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
-            timer.Tick += delegate { Publish(false); island.HubShareAll(); PublishFamily(); };
+            timer.Tick += delegate { Publish(false); island.UpdateBar(); island.HubShareAll(); PublishFamily(); };   // UpdateBar — остров отцепили или перенесли на другой монитор
             timer.Start();
             Publish(true);
             island.HubShareAll();
@@ -293,6 +309,24 @@ namespace Kapsula
                 double sec;
                 if (!SeekArg(v, out sec)) throw new Exception("bad position");
                 if (!island.HubSeek(sec)) throw new Exception("unsupported");
+                return null;
+            }
+            if (name == MenuRun)
+            {
+                // Пункт меню острова в верхней полосе dock.txt (kapsula.menu): те же пункты и тот же код, что у tray.run.
+                // Run сам уходит в поток окна (FamilyTray → OnWindow), поэтому зовётся отсюда, из потока хаба
+                object k;
+                args.TryGetValue("key", out k);
+                List<TrayItem> items = null;
+                island.Dispatcher.Invoke(new Action(delegate { items = island.FamilyTray(); }));
+                TrayItem item = MenuItem(items, k as string);
+                if (item == null) throw new Exception("такого пункта нет");
+                if (!item.Enabled) throw new Exception("пункт сейчас недоступен");
+                // По протоколу меню приходит заново и без перемен: запомненное забывается, и kapsula.menu уходит ровно раз —
+                // из Refresh после пункта или, если туда не дошло, следом
+                island.Dispatcher.Invoke(new Action(delegate { shared.Remove(MenuTopic); }));
+                if (item.Run != null) item.Run();
+                island.Dispatcher.Invoke(new Action(delegate { PublishMenu(); }));
                 return null;
             }
             Exception failed = null;
@@ -550,6 +584,95 @@ namespace Kapsula
             if (family == null) return;
             family.SetTray(island.FamilyTray());
             family.SetKeys(KeysOf(island.Hots));
+            PublishMenu();
+        }
+
+        // ------------------------------------------------------------------ верхняя полоса dock.txt
+        // dock.txt рисует по верху экрана полосу высотой 26 точек с вырезом под остров посередине (PROTOCOL.md, «Меню
+        // приложения в верхней полосе»). Kapsula узнаёт из dock.settings, включена ли полоса, и тогда в покое стоит ровно
+        // её высоты; ширину выреза dock.txt берёт из kapsula.island, а меню острова в полосе — из kapsula.menu.
+
+        public const string DockSettings = "dock.settings", IslandTopic = "kapsula.island", MenuTopic = "kapsula.menu", MenuRun = "menu.run";
+        public const double BarH = 26;     // высота полосы dock.txt в точках WPF
+        public const int MaxMenu = 8;      // пунктов в меню полосы — не больше восьми
+        static volatile bool dockBar;      // у dock.txt включена верхняя полоса (последнее dock.settings от dock)
+
+        // dock.txt на связи и у него включена верхняя полоса
+        public static bool DockBar { get { return link != null && link.Online && dockBar; } }
+
+        // Включена ли верхняя полоса в dock.settings: { groups: [ { items: [ { key: "topBar", value: true } ] } ] }.
+        // null, чужой вид или нет такого пункта — нет
+        public static bool TopBarOn(object data)
+        {
+            var d = data as Dictionary<string, object>;
+            object groups;
+            if (d == null || !d.TryGetValue("groups", out groups) || !(groups is System.Collections.IEnumerable) || groups is string) return false;
+            foreach (object g in (System.Collections.IEnumerable)groups)
+            {
+                var gd = g as Dictionary<string, object>;
+                object items;
+                if (gd == null || !gd.TryGetValue("items", out items) || !(items is System.Collections.IEnumerable) || items is string) continue;
+                foreach (object i in (System.Collections.IEnumerable)items)
+                {
+                    var id = i as Dictionary<string, object>;
+                    object k, v;
+                    if (id == null || !id.TryGetValue("key", out k) || k as string != "topBar") continue;
+                    return id.TryGetValue("value", out v) && v is bool && (bool)v;
+                }
+            }
+            return false;
+        }
+
+        // Стоит ли остров в вырезе полосы: полоса включена, dock.txt на связи, а остров пристёгнут к верху главного монитора
+        // (полоса только там; отцепленный висит где угодно)
+        public static bool BarFits(bool topBar, bool dockOnline, bool atPrimaryTop)
+        {
+            return topBar && dockOnline && atPrimaryTop;
+        }
+
+        // Высота капсулы в покое в точках острова (до его масштаба scale): в вырезе полосы — ровно её высота на экране,
+        // иначе своя из настроек
+        public static double RestHeight(bool inBar, double own, double scale)
+        {
+            if (!inBar) return own;
+            return BarH / (scale > 0 ? scale : 1);
+        }
+
+        // kapsula.island: { width, expanded }. width — ширина острова в покое на экране, в точках WPF (с ушами и масштабом
+        // острова, округлённая вверх); expanded — раскрыт ли он сейчас (мини-плеер, панель, карточка, строка ввода)
+        public static Dictionary<string, object> IslandState(double restWidth, double scale, bool expanded)
+        {
+            return HubLink.Msg("width", (int)Math.Ceiling(restWidth * (scale > 0 ? scale : 1) - 0.001), "expanded", expanded);
+        }
+
+        // Пункты меню острова в полосе — те же, что в общем трее core.txt (TrayItems): «Настройки» первым, затем флаги
+        // с галочками. Не больше восьми, без «Закрыть» (она у полосы общая)
+        public static Dictionary<string, object> MenuState(IList<TrayItem> tray)
+        {
+            var items = new List<object>();
+            if (tray != null) foreach (TrayItem t in tray) if (t != null && t.Key != Family.QuitCommand && items.Count < MaxMenu) items.Add(t.ToData());
+            return HubLink.Msg("processes", new object[] { "Kapsula" }, "items", items.ToArray());
+        }
+
+        // Пункт меню по ключу из menu.run; нет такого — null
+        public static TrayItem MenuItem(IList<TrayItem> tray, string key)
+        {
+            if (tray == null || string.IsNullOrEmpty(key)) return null;
+            int n = 0;
+            foreach (TrayItem t in tray)
+            {
+                if (t == null || t.Key == Family.QuitCommand) continue;
+                if (++n > MaxMenu) break;
+                if (t.Key == key) return t;
+            }
+            return null;
+        }
+
+        // kapsula.menu — только если изменилось (после menu.run запомненное забыто, и оно уходит заново). В потоке окна
+        static void PublishMenu()
+        {
+            if (link == null) return;
+            Share(MenuTopic, MenuState(island.FamilyTray()));
         }
 
         // После пункта из общего меню core.txt: новые галочки и настройки уходят сразу, а не через пару секунд
@@ -565,11 +688,18 @@ namespace Kapsula
         public static void Share(string topic, object data)
         {
             if (link == null) return;
+            if (!Changed(shared, topic, data)) return;
+            link.State(topic, data);
+        }
+
+        // Пора ли отправлять состояние topic: оно не такое, как запомненное в memo в прошлый раз (тогда запоминается новое)
+        public static bool Changed(Dictionary<string, string> memo, string topic, object data)
+        {
             string text = data == null ? "null" : new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(data);
             string was;
-            if (shared.TryGetValue(topic, out was) && was == text) return;
-            shared[topic] = text;
-            link.State(topic, data);
+            if (memo.TryGetValue(topic, out was) && was == text) return false;
+            memo[topic] = text;
+            return true;
         }
 
         // Трек, который показывает остров. Нет трека или делиться запретили — null (и ни обложки, ни времени).
@@ -1038,9 +1168,34 @@ namespace Kapsula
         // вырос или сбросился счётчик), а раз в пару секунд всё сверяется заново вместе с настройками: так ловятся и
         // переключатели «Показывать…», и события календаря, которые просто кончаются со временем.
 
+        // Верхняя полоса dock.txt: остров в её вырезе (CoreHub.BarFits) в покое ровно её высоты и не прячется автоскрытием
+        bool barFit;
+        bool onPrimary = true;   // остров на главном мониторе (PlaceWindow)
+
+        // Полоса появилась или пропала, остров отцепили или перенесли — высота в покое пересчитывается. В потоке окна
+        public void UpdateBar()
+        {
+            bool fit = CoreHub.BarFits(CoreHub.DockBar, CoreHub.Online, !detached && onPrimary);
+            if (fit == barFit) return;
+            barFit = fit;
+            if (compactHost == null) return;   // окно ещё строится — высоту возьмёт из RestH
+            compactHost.Height = RestH;
+            SetTargets();
+            RenderCompact();
+        }
+
+        // kapsula.island: ширина острова в покое и раскрыт ли он — по ней dock.txt режет вырез в полосе.
+        // Зовётся из SetTargets и раз в пару секунд; уходит, только если что-то поменялось
+        void HubShareIsland()
+        {
+            if (!CoreHub.On) return;
+            CoreHub.Share(CoreHub.IslandTopic, CoreHub.IslandState(CompactWidth() + 2 * Ear, Scale, state != 0));
+        }
+
         public void HubShareAll()
         {
             if (!CoreHub.On) return;
+            HubShareIsland();
             HubShareMedia();
             HubShareLyrics();
             HubShareWeather();

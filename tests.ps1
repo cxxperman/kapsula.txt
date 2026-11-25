@@ -1012,6 +1012,45 @@ T 'семья: быстрые действия для трея core.txt' (HubJso
 T 'семья: «Не засыпать» включено — с галочкой' ((HubJson $trs.Invoke($null, @($true, $false))) -match '"key":"awake","label":"Не засыпать","check":true') $true
 T 'семья: в общем меню не больше четырёх пунктов' ($trs.Invoke($null, @($false, $false))['items'].Length -le 4) $true
 
+# верхняя полоса dock.txt: включена ли она в dock.settings, высота капсулы в покое, kapsula.island и kapsula.menu
+$tbo = $chT.GetMethod('TopBarOn')
+$dockSet = { param($v) $hubJs.DeserializeObject('{"groups":[{"title":"","items":[{"key":"autoHide","type":"switch","value":true}]},{"title":"Панель","items":[{"key":"topBar","type":"switch","value":' + $v + '}]}]}') }
+T 'полоса: в dock.settings включена' ($tbo.Invoke($null, @(,(& $dockSet 'true')))) $true
+T 'полоса: в dock.settings выключена' ($tbo.Invoke($null, @(,(& $dockSet 'false')))) $false
+T 'полоса: dock.txt отключился (null)' ($tbo.Invoke($null, @(,$null))) $false
+T 'полоса: чужой вид настроек' ($tbo.Invoke($null, @(,($hubJs.DeserializeObject('{"groups":"x"}'))))) $false
+$bf = $chT.GetMethod('BarFits')
+T 'полоса: включена и dock.txt на связи — остров в вырезе' ($bf.Invoke($null, @($true, $true, $true))) $true
+T 'полоса: dock.txt не на связи — как раньше' ($bf.Invoke($null, @($true, $false, $true))) $false
+T 'полоса: выключена — как раньше' ($bf.Invoke($null, @($false, $true, $true))) $false
+T 'полоса: остров отцеплен или на другом мониторе — как раньше' ($bf.Invoke($null, @($true, $true, $false))) $false
+$rh = $chT.GetMethod('RestHeight')
+T 'полоса: высота в покое — ровно полоса' ($rh.Invoke($null, @($true, [double]34, [double]1))) 26
+T 'полоса: своя высота повыше — всё равно полоса' ($rh.Invoke($null, @($true, [double]48, [double]1))) 26
+T 'полоса: остров крупнее (масштаб 1,3) — на экране те же 26' ([math]::Round($rh.Invoke($null, @($true, [double]34, [double]1.3)) * 1.3, 6)) 26
+T 'полоса: без полосы — своя высота' ($rh.Invoke($null, @($false, [double]34, [double]1))) 34
+T 'полоса: без полосы — своя высота из настроек' ($rh.Invoke($null, @($false, [double]48, [double]1.3))) 48
+$ist = $chT.GetMethod('IslandState')
+T 'полоса: kapsula.island в покое' (HubJson $ist.Invoke($null, @([double]206, [double]1, $false))) '{"width":206,"expanded":false}'
+T 'полоса: kapsula.island раскрыт, масштаб 1,25 — ширина на экране вверх' (HubJson $ist.Invoke($null, @([double]206.5, [double]1.25, $true))) '{"width":259,"expanded":true}'
+$chg = $chT.GetMethod('Changed'); $memo = [System.Collections.Generic.Dictionary[string,string]]::new()
+function IslandSent($w, $exp) {
+    $a = New-Object object[] 3; $a[0] = $memo; $a[1] = 'kapsula.island'; $a[2] = $ist.Invoke($null, @([double]$w, [double]1, [bool]$exp))
+    $chg.Invoke($null, $a)
+}
+T 'полоса: kapsula.island — первый раз уходит' (IslandSent 206 $false) $true
+T 'полоса: kapsula.island — то же самое второй раз не уходит' (IslandSent 206 $false) $false
+T 'полоса: kapsula.island — раскрылся, уходит' (IslandSent 206 $true) $true
+T 'полоса: kapsula.island — шире, уходит' (IslandSent 240 $true) $true
+T 'полоса: kapsula.island — снова то же, не уходит' (IslandSent 240 $true) $false
+$tit = $chT.GetMethod('TrayItems'); $msm = $chT.GetMethod('MenuState'); $mit = $chT.GetMethod('MenuItem')
+$trayList = $tit.Invoke($null, @($false, $true, $null, $null, $null, $null))
+T 'полоса: kapsula.menu — пункты трея, «Настройки» первым' (HubJson $msm.Invoke($null, @(,$trayList))) '{"processes":["Kapsula"],"items":[{"key":"show","label":"Настройки"},{"key":"awake","label":"Не засыпать","check":false},{"key":"lyrics","label":"Тексты песен","check":true},{"key":"shots","label":"Папка со снимками"}]}'
+T 'полоса: kapsula.menu — не больше восьми пунктов' ($msm.Invoke($null, @(,$trayList))['items'].Length -le 8) $true
+T 'полоса: kapsula.menu — без «Закрыть»' ((HubJson $msm.Invoke($null, @(,$trayList))) -match '"key":"quit"') $false
+T 'полоса: menu.run находит пункт трея' ($mit.Invoke($null, @($trayList, 'lyrics')).Label) 'Тексты песен'
+T 'полоса: menu.run — такого пункта нет' ($null -eq $mit.Invoke($null, @($trayList, 'quit'))) $true
+
 # сочетания клавиш для страницы «Клавиши» core.txt: как стоят сейчас; выключенное — пустое и не спорит,
 # занятое другой программой (full) остаётся включённым — так в core.txt видно, с чем оно совпало
 $hotT = $asm.GetType('Kapsula.Hot')
