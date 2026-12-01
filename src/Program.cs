@@ -25,6 +25,8 @@ namespace Kapsula
         static void Main(string[] args)
         {
             WebFiles.Hook();   // библиотеки встроенного браузера лежат внутри exe
+            // запись сцен для README (Scenes.cs): настройки — только во временной папке, настоящие не трогаются
+            if (Array.IndexOf(args, "--record") >= 0 && Environment.GetEnvironmentVariable("KAPSULA_TEST_STORE") == null) { Environment.Exit(GifScenes.Relaunch(args)); return; }
             // установка и удаление драйвера камеры: этот процесс запущен с правами администратора
             if (args.Length == 3 && args[0] == "--camsender")
             {
@@ -68,7 +70,7 @@ namespace Kapsula
             Mutex mutex = null;
             // Проверочные снимки (--capturable): пробная копия работает рядом с основной и никого не закрывает.
             // Основная скрыта от снимков экрана, так что в кадр попадает только пробная.
-            bool sideBySide = Array.IndexOf(args, "--capturable") >= 0;
+            bool sideBySide = Array.IndexOf(args, "--capturable") >= 0 || Array.IndexOf(args, "--record") >= 0;
             if (!sideBySide) mutex = new Mutex(true, "Kapsula_single_instance", out created);
             if (!created)
             {
@@ -148,6 +150,12 @@ namespace Kapsula
                 if (args[i] == "--democard" && i + 1 < args.Length) { w.TestCard = true; w.TestDemoCard = args[i + 1]; w.ForceOpen = -3; }
                 if (args[i] == "--cmd" && i + 1 < args.Length) { w.TestCmd = args[i + 1]; w.ForceOpen = -3; }
                 if (args[i] == "--gamelite") w.TestGameLite = true;
+                if (args[i] == "--unreadtest" && i + 1 < args.Length) w.TestUnread = args[i + 1];   // непрочитанное «Discord,Steam» — для значков на панели задач
+                // библиотека программ: --library [запрос], --libraryhalf (перетекание стоит на середине), --libraryrun запрос («Enter» на первом пункте)
+                if (args[i] == "--library") { w.TestLibrary = i + 1 < args.Length && !args[i + 1].StartsWith("--") ? args[++i] : ""; w.ForceOpen = -3; }
+                if (args[i] == "--librarymenu") { w.TestLibrary = ""; w.TestLibMenu = true; w.ForceOpen = -3; }
+                if (args[i] == "--libraryhalf") { w.TestLibrary = ""; w.TestLibHalf = true; w.ForceOpen = -3; }
+                if (args[i] == "--libraryrun" && i + 1 < args.Length) { w.TestLibrary = args[++i]; w.TestLibRun = true; w.ForceOpen = -3; }
                 if (args[i] == "--ducktest") Ai.ForceDuck = true;
                 if (args[i] == "--duckask" && i + 1 < args.Length) { Ai.ForceDuck = true; w.TestDuckAsk = args[i + 1]; w.ForceOpen = 4; }
                 if (args[i] == "--camtest") PhoneCam.TestPattern(w);
@@ -166,6 +174,8 @@ namespace Kapsula
                 if (args[i] == "--ducktoggle") { Ai.ForceDuck = true; w.TestDuckToggle = true; w.ForceOpen = 4; }
                 if (args[i] == "--season" && i + 1 < args.Length && int.TryParse(args[i + 1], out n)) PetView.TestSeason = n;
                 if (args[i] == "--pill") w.ForceOpen = -3;
+                if (args[i] == "--record" && i + 1 < args.Length) { w.RecDir = args[++i]; w.Demo = true; w.Capturable = true; w.ForceOpen = -3; w.Left = -32000; w.Top = -32000; w.LiquidOn = true; w.GlassOn = false; w.ApplyEffectiveTheme(); }   // сцена в кадры PNG (Scenes.cs): окно за краем экрана, край пляшет под выдуманный звук, «матовое стекло» экран за островом не снимает
+                if (args[i] == "--scene" && i + 1 < args.Length) w.RecScene = args[++i];
                 if (args[i] == "--y" && i + 1 < args.Length && double.TryParse(args[i + 1], out y)) { w.Top = y; w.TestDY = y; }
                 if (args[i] == "--open" && i + 1 < args.Length && int.TryParse(args[i + 1], out n)) w.ForceOpen = n;
             }
@@ -174,6 +184,8 @@ namespace Kapsula
             if (plain) { Updater.Start(w); System.Threading.ThreadPool.QueueUserWorkItem(delegate { Takeover.FixAutostart(); }); }
             // Связь с core.txt (общие настройки dev.txt). В проверочных запусках — только если задан порт проверочного хаба.
             if (plain || CoreHub.TestPort > 0) CoreHub.Start(w);
+            // Моды Windhawk в explorer (Explorer.cs). В проверочных запусках — только со своими именами (KAPSULA_TEST_BRIDGE)
+            if (plain || ExplorerBridge.Suffix != null) w.ExplorerStart();
             if (updated)
             {
                 var hello = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1800) };

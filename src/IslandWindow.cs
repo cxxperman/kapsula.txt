@@ -288,6 +288,7 @@ namespace Kapsula
                 case "lyrics": Store.Set("lyrics", v ? "on" : "off"); lyricsKey = null; SetLyrics(null); RenderMedia(); break;
                 case "gameLoad": SystemTick(); RenderCompact(); SetTargets(); break;   // строка нагрузки в игре появляется и пропадает сразу
                 case "hubShare": case "hubUnread": HubShareAll(); break;               // запретили показывать — состояния в хабе сразу пустеют
+                case "explorerStart": case "explorerBadges": ExplorerBridge.Sync(); break;   // окно для мода «Пуска» и значки на панели задач (Explorer.cs)
             }
         }
 
@@ -345,9 +346,9 @@ namespace Kapsula
         public bool TestGameLite;      // ключ --gamelite
         int fsPeekUntil;
         public bool TestFs;   // ключ --fstest: в демо-режиме через 4 с «переключает трек»
-        int state; // 0 — капсула, 1 — мини-плеер, 2 — панель, 3 — карточка события, 4 — командная строка
+        int state; // 0 — капсула, 1 — мини-плеер, 2 — панель, 3 — карточка события, 4 — командная строка, 5 — библиотека программ (Library.cs)
         bool expanded { get { return state == 2; } }
-        Spring[] so = { new Spring(1, 340, 37), new Spring(0, 340, 37), new Spring(0, 340, 37), new Spring(0, 340, 37), new Spring(0, 340, 37) };
+        Spring[] so = { new Spring(1, 340, 37), new Spring(0, 340, 37), new Spring(0, 340, 37), new Spring(0, 340, 37), new Spring(0, 340, 37), new Spring(0, 340, 37) };
         Grid[] layers;
         ScaleTransform[] layerScale;
 
@@ -598,8 +599,8 @@ namespace Kapsula
 
             SourceInitialized += OnSourceInitialized;
             Closed += OnClosed;
-            Deactivated += delegate { if (state == 4 && ForceOpen == -1) SetState(0); SetNoActivate(true); };
-            PreviewKeyDown += delegate(object s, KeyEventArgs e) { if (e.Key == Key.Escape) { if (state == 4) SetState(0); Keyboard.ClearFocus(); SetNoActivate(true); } };
+            Deactivated += delegate { if (state == 4 && ForceOpen == -1) SetState(0); if (LibDeactivated()) return; SetNoActivate(true); };
+            PreviewKeyDown += delegate(object s, KeyEventArgs e) { if (e.Key == Key.Escape) { if (state == 5) { CloseLibrary(true); e.Handled = true; return; } if (state == 4) SetState(0); Keyboard.ClearFocus(); SetNoActivate(true); } };
             IndexApps();
             PreviewMouseWheel += OnWheel;
 
@@ -698,6 +699,7 @@ namespace Kapsula
             RenderClips();
             OnTick();
             ApplyFrame();
+            UpdateBar();   // в проверочном режиме KAPSULA_TEST_DOCKBAR полоса есть сразу, без хаба
             if (Store.Get("cityQuery") != "") RefreshWeather(Store.Get("cityQuery"));
         }
 
@@ -706,6 +708,13 @@ namespace Kapsula
         {
             // Интерфейс рисуется в базовом размере и масштабируется целиком — так работает настройка «Размер».
             root = new Grid { RenderTransform = slide, Width = BaseW, Height = BaseH, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, LayoutTransform = scaleT };
+            // только в проверочном режиме KAPSULA_TEST_DOCKBAR: сама полоса dock.txt — серая и полупрозрачная, чтобы на снимке
+            // было видно, где её нижняя кромка
+            if (TestDockBar)
+            {
+                testBar = new Rectangle { Height = CoreHub.BarH, VerticalAlignment = VerticalAlignment.Top, Fill = new SolidColorBrush(Color.FromArgb(0x90, 0x80, 0x80, 0x80)), IsHitTestVisible = false };
+                root.Children.Add(testBar);
+            }
             // слой «матового стекла» лежит под фоном острова и показывает размытый снимок того, что за панелью
             glassBrush = new ImageBrush { Stretch = Stretch.Fill, ViewportUnits = BrushMappingMode.Absolute, Viewport = new Rect(0, 0, BaseW, BaseH) };
             RenderOptions.SetBitmapScalingMode(glassBrush, BitmapScalingMode.HighQuality);
@@ -737,6 +746,7 @@ namespace Kapsula
             BuildExpanded();
             BuildCard();
             BuildCmd();
+            BuildLibrary();
             // Содержимое панели и мини-плеера лежит во вложенной сетке: её рисует у себя превью в настройках
             // (сам слой для этого не годится — у свёрнутого острова он прозрачный).
             previewHome = Nest(expandedHost);
@@ -745,9 +755,10 @@ namespace Kapsula
             clipHost.Children.Add(miniHost);
             clipHost.Children.Add(cardHost);
             clipHost.Children.Add(cmdHost);
+            clipHost.Children.Add(libHost);
             clipHost.Children.Add(compactHost);
-            layers = new Grid[] { compactHost, miniHost, expandedHost, cardHost, cmdHost };
-            layerScale = new ScaleTransform[] { null, miniScale, expandScale, cardScale, cmdScale };
+            layers = new Grid[] { compactHost, miniHost, expandedHost, cardHost, cmdHost, libHost };
+            layerScale = new ScaleTransform[] { null, miniScale, expandScale, cardScale, cmdScale, libScale };
             BuildHero();    // копии значка и текста карточки, которые улетают в историю уведомлений
             root.Children.Add(clipHost);
             edge = new Path { Stroke = accent, StrokeThickness = 1.6, StrokeLineJoin = PenLineJoin.Round, IsHitTestVisible = false, Opacity = 0 };
@@ -1521,8 +1532,8 @@ namespace Kapsula
             // подпись главной кнопки — не шире подписей остальных; не влезла — «…», а целиком она в подсказке (FitCard)
             cardBtnText = btnText != null;
             cardBtnLabel.MaxWidth = btnText != null ? CardLabelMax : double.PositiveInfinity;
-            if (force && (state == 2 || state == 4)) SetState(0);
-            if (state == 2 || state == 4) { Toast(glyph ?? "", title, null, -1, accent); return; }
+            if (force && (state == 2 || state == 4 || state == 5)) SetState(0);
+            if (state == 2 || state == 4 || state == 5) { Toast(glyph ?? "", title, null, -1, accent); return; }
             // Аватар и значок достижения — квадратные, как в Steam: так тексту остаётся больше места. Снимки экрана — широкие.
             bool square = img == null;   // карточка со значком вместо картинки — тоже квадратная
             var bs = img as BitmapSource;
@@ -1576,7 +1587,7 @@ namespace Kapsula
         // Перезапуск занимает секунду, но не должен обрывать запись экрана, таймер или открытую панель.
         public bool CanRestartNow(int idleMs)
         {
-            if (state == 2 || state == 4) return false;
+            if (state == 2 || state == 4 || state == 5) return false;
             if (Recorder.Active || timerRinging || timerEnd > DateTime.Now) return false;
             return Native.IdleMs() >= idleMs;
         }
@@ -2186,17 +2197,14 @@ namespace Kapsula
                 // В списках — слова целиком: команду даёт их начало или само слово, а не любое слово с тем же началом
                 Action sysCmds = delegate
                 {
-                    if (HasKey(ql, "камера", "камеру", "вебкамера", "веб-камера", "webcam")) AddCmd("Телефон как веб-камера", PhoneCam.Installed ? "QR-код для телефона · камера «Kapsula Camera»" : "установить камеру и подключить телефон", ((char)0xE714).ToString(), null, delegate { OpenPhoneCam(); });
-                    if (HasKey(ql, "заблокировать", "заблокируй", "блокировка", "блокировать", "lock")) AddCmd("Заблокировать компьютер", "Система", "", null, delegate { Native.LockWorkStation(); });
-                    if (HasKey(ql, "тема", "тёмная тема", "темная тема", "тёмный режим", "темный режим", "theme")) AddCmd("Переключить тёмную тему", "Система", "", null, delegate { SetDarkTheme(!IsDarkTheme()); });
-                    if (HasKey(ql, "настройки", "настройка", "настроить", "settings", "цвет острова")) AddCmd("Настройки kapsula.txt", "Цвет, размер, поведение", "", null, delegate { OpenSettings(); });
-                    if (HasKey(ql, "светлая тема", "светлый режим", "light")) AddCmd("Светлая / тёмная тема острова", "Ctrl+Alt+T", "", null, delegate { ToggleLightDark(); });
-                    if (HasKey(ql, "чат", "claude", "клод", "ии")) AddCmd("Открыть чат с нейросетью", "Ctrl+Alt+A", "", null, delegate { OpenChat(); });
-                    if (!dictating && HasKey(ql, "диктовка", "диктовать", "голосовой ввод", "голос", "voice")) AddCmd("Диктовка: надиктовать и вставить", "Ctrl+Alt+D", "", null, delegate { Dictate(); });
-                    if (HasKey(ql, "qr", "qr-код", "кьюар", "куар")) AddCmd("Прочитать QR-код с экрана", "Ctrl+Alt+Q", "", null, delegate { ScanQr(); });
-                    if (HasKey(ql, "запись экрана", "записать экран", "видеозапись", "record")) AddCmd(Recorder.Active ? "Остановить запись экрана" : "Записать экран", "Ctrl+Alt+R", "", null, delegate { ToggleRecord(false); });
-                    if (HasKey(ql, "скриншот", "скрин", "снимок", "screenshot")) AddCmd("Снимок области", "Ctrl+Alt+S", "", null, delegate { StartSnip(false); });
-                    if (HasKey(ql, "пипетка", "цвет", "color")) AddCmd("Пипетка", "Ctrl+Alt+C", "", null, delegate { StartSnip(true); });
+                    // команды — из общей таблицы Lib.IslandCmds (её же показывает библиотека программ), в том же порядке
+                    foreach (IslandCmd c in Lib.IslandCmds)
+                    {
+                        if (c.Id == "dictate" && dictating || !HasKey(ql, c.Keys)) continue;
+                        string id = c.Id;
+                        AddCmd(IslandCmdTitle(c), IslandCmdSub(c), c.Glyph, null, delegate { RunIslandCmd(id); });
+                    }
+                    if (HasKey(ql, "программы", "библиотека", "библиотека программ")) AddCmd("Библиотека программ", "все программы и поиск", ((char)0xE71D).ToString(), null, delegate { OpenLibrary(""); });
                 };
                 if (ql.Length >= 2 && !appFirst) sysCmds();
 
@@ -6417,7 +6425,7 @@ namespace Kapsula
             if (state == 1) return;
             ClaudeItem it = claudeQueue[0];
             claudeQueue.RemoveAt(0);
-            if (state == 2 || state == 4) { it.P.Pass(); return; }   // панель открыта, карточку показать некуда
+            if (state == 2 || state == 4 || state == 5) { it.P.Pass(); return; }   // панель открыта, карточку показать некуда
             claudeNow = it.P;
             it.Show();
             if (state == 3 && !(it.P is ClaudeBridge.Finished)) ClaudeSound();
@@ -7726,7 +7734,7 @@ namespace Kapsula
             if (kind == "motion") { DemoMotion(); return; }   // характер анимаций и попутчик: раскрыться и свернуться
             if (kind == "walk") { if (state == 0 && !walkerOut && WalkAllowed() && PetAtHome()) WalkGo(true); return; }   // пример: зверёк садится на окно настроек
             if (kind == "bright" && (state == 0 || state == 1)) { Toast(((char)0xE706).ToString(), null, "70%", 0.7, Amber); toastBright = true; return; }
-            if (state == 2 || state == 4) return;
+            if (state == 2 || state == 4 || state == 5) return;
             Action card = null;
             switch (kind)
             {
@@ -7751,7 +7759,7 @@ namespace Kapsula
             GamerMode = !GamerMode;
             if (GamerMode)
             {
-                if (state == 2 || state == 4) SetState(0);
+                if (state == 2 || state == 4 || state == 5) SetState(0);
                 try { QwenLocal.Stop(); } catch { }
                 Toast(((char)0xE7FC).ToString(), "Игровой режим включён", null, -1, accent);
             }
@@ -8810,7 +8818,8 @@ namespace Kapsula
             WF.Screen scr = MonitorIndex >= 0 && MonitorIndex < all.Length ? all[MonitorIndex] : WF.Screen.PrimaryScreen;
             onPrimary = scr.Primary;   // верхняя полоса dock.txt — только на главном мониторе (UpdateBar)
             if (detached) { PlaceDetached(false); return; }   // отцеплен — стоит там, где его оставили
-            // у верхнего края самого монитора (Bounds), а не рабочей области: под полосой dock.txt рабочая область начинается на 26 ниже
+            if (GifRec) { Left = -32000; Top = -32000; return; }   // запись сцены (Scenes.cs): окно за краем экрана
+            // у верхнего края самого монитора (Bounds), а не рабочей области: под полосой dock.txt рабочая область начинается ниже на высоту полосы
             Left = scr.Bounds.X / dpi + (scr.Bounds.Width / dpi - Width) / 2;
             Top = scr.Bounds.Y / dpi + TestDY;
         }
@@ -8841,10 +8850,11 @@ namespace Kapsula
             SetNoActivate(true);
             HwndSource.FromHwnd(hwnd).AddHook(WndProc);
             if (!Demo) Native.AddClipboardFormatListener(hwnd);   // в демо буфер обмена не читается
+            LibLoadCache();   // список программ для библиотеки — здесь, когда ключи запуска (--demo) уже прочитаны
             // Остров не попадает на скриншоты, записи и трансляции.
             ApplyCapture();
             PlaceWindow();
-            InitHotkeys();
+            if (!GifRec) InitHotkeys();   // запись сцены не занимает сочетания клавиш
             if (ShowNotifications) StartNotifications();
             if (TestChat)
             {
@@ -8912,6 +8922,16 @@ namespace Kapsula
                     else { ToggleCommand(); cmdBox.Text = TestCmd; }
                 };
                 t.Start();
+            }
+            if (TestLibrary != null)
+            {
+                // проверочный режим: библиотека открывается сама; --libraryrun ещё и «нажимает Enter» на первом пункте
+                ClaudeAfter(2500, delegate
+                {
+                    OpenLibrary(TestLibrary);
+                    if (TestLibRun) ClaudeAfter(1500, delegate { if (state == 5) LibKey(Key.Enter); });
+                    if (TestLibMenu) ClaudeAfter(1200, delegate { if (state == 5 && libCells.Count > 0) LibMenu(0, libCells[0], false); });
+                });
             }
             if (ForceOpen >= 0) { ShowPage(Math.Min(ForceOpen, pages.Length - 1)); SetExpanded(true); }
             else if (ForceOpen == -2) SetState(1);
@@ -8997,6 +9017,7 @@ namespace Kapsula
                 };
                 once.Start();
             }
+            if (GifRec) ClaudeAfter(1500, RecStart);   // запись сцены — когда выдуманные трек и текст уже на месте (Scenes.cs)
         }
 
         void OnClosed(object sender, EventArgs e)
@@ -9170,19 +9191,20 @@ namespace Kapsula
             bool hide = (fsHide || autoHidden) && state == 0;
             sy.Target = hide && !detached ? -(RestH + 44) : 0;   // с запасом на волну нижнего края
             sFade.Target = hide && detached ? 0 : 1;              // отцепленному некуда уезжать — он тает
+            sBar.Target = barFit ? 1 : 0;                         // в полосе dock.txt ушей нет — и в покое, и раскрытым
             FloatTargets();                                       // отцепленный: приподняться, чтобы панель влезла
-            HubShareIsland();                                     // ширина и раскрытие — для выреза в полосе dock.txt
+            HubShareIsland();                                     // ширина и раскрытие — для полосы dock.txt
             Wake();
         }
 
         double StateW()
         {
-            switch (state) { case 1: return MiniW(); case 2: return EW; case 3: return CardW + cardExtra; case 4: return CmdW; default: return CompactWidth(); }
+            switch (state) { case 1: return MiniW(); case 2: return EW; case 3: return CardW + cardExtra; case 4: return CmdW; case 5: return libW; default: return CompactWidth(); }
         }
 
         double StateH()
         {
-            switch (state) { case 1: return MH; case 2: return ExpandedH(); case 3: return cardHeight; case 4: return CmdH(); default: return RestH; }   // высота карточки — по её тексту (FitCard, ShowBudsCard)
+            switch (state) { case 1: return MH; case 2: return ExpandedH(); case 3: return cardHeight; case 4: return CmdH(); case 5: return libH; default: return RestH; }   // высота карточки — по её тексту (FitCard, ShowBudsCard)
         }
 
         // Высота строки ввода со списком: строки бывают в две-четыре строки текста — меряем сам список.
@@ -9221,8 +9243,9 @@ namespace Kapsula
             if (alarm) spikes = true; else if (level < 0.05) spikes = false;
             // Край как эквалайзер: слева низкие частоты, справа высокие. Не вышло снять звук — пляшет от общей громкости.
             if (specBands == null) specBands = new double[24];
-            bool spec = on && !alarm && Store.Get("liquidSpectrum") != "0" && SpectrumFromPlayer() && Spectrum.Read(specBands);
-            double peak = alarm ? 1 : (on ? Audio.Peak() : 0);
+            // при записи сцены (Scenes.cs) звук выдуманный: настоящий звук компьютера не слушаем
+            bool spec = on && !alarm && Store.Get("liquidSpectrum") != "0" && (GifRec ? GifScenes.Beat(liquidClock, specBands) : SpectrumFromPlayer() && Spectrum.Read(specBands));
+            double peak = alarm ? 1 : (on ? (GifRec ? GifScenes.Level(liquidClock) : Audio.Peak()) : 0);
             gainMax = Math.Max(peak, gainMax - dt * 0.04);
             if (gainMax < 0.02) gainMax = 0.02;
             double lv = on ? Math.Min(1, peak / gainMax) : 0;
@@ -9300,6 +9323,7 @@ namespace Kapsula
         void FrameStep(EventArgs e)
         {
             double t = ((RenderingEventArgs)e).RenderingTime.TotalSeconds;
+            if (libFrozen) { ApplyFrame(); CompositionTarget.Rendering -= OnFrame; frameOn = false; return; }   // --libraryhalf: перетекание стоит на середине
             if (t == lastFrame) return;
             if (lastFrame == 0) { liquidAt = t - 0.004; appliedAt = 0; }
             double dt = lastFrame == 0 ? 0.004 : Math.Min(0.05, t - lastFrame);
@@ -9310,6 +9334,7 @@ namespace Kapsula
             springs |= sr.Step(dt);
             springs |= sy.Step(dt);
             for (int i = 0; i < so.Length; i++) springs |= so[i].Step(dt);
+            LibFrameCheck();             // переход в библиотеку или обратно закончился — снова обычные пружины
             springs |= FloatFrame(dt);   // отцепленный остров: уши, растворение, перелёт и подъём окна
             bool riderBusy = RiderBusy();   // зверёк-попутчик в прыжке или пружинит после посадки
             // Пока движется форма острова, рисуем каждый кадр монитора. Когда пляшет только жидкий край,
@@ -9323,6 +9348,7 @@ namespace Kapsula
                 RiderPlace();
                 HeroFrame();   // карточка улетает в историю уведомлений
                 if (springs && duck != null && state == 2 && page == PChat) DuckTick();
+                LibFrameShot();   // только KAPSULA_TEST_FRAMES: кадры перехода в папку
                 appliedAt = t;
             }
             bool moving = springs || liquidLive || riderBusy || heroOn;
@@ -9452,7 +9478,10 @@ namespace Kapsula
             double r = Math.Max(4, Math.Min(sr.X, h / 2));
             // Отцепленный остров: «уши», которыми он держится за верхний край, тают, а верхние углы скругляются
             double ea = Clamp01(se.X);
-            double cx = BaseW / 2, x0 = cx - w / 2, x1 = cx + w / 2, e = Ear * ea, rt = r * (1 - ea);
+            // В верхней полосе dock.txt ушей нет совсем (e → 0): в покое остров — блок ровно её высоты, раскрытый выходит
+            // из полосы прямыми боками от верхнего края, скруглены только нижние углы
+            double ka = Clamp01(sBar.X);
+            double cx = BaseW / 2, x0 = cx - w / 2, x1 = cx + w / 2, e = Ear * ea * (1 - ka), rt = r * (1 - ea);
             root.Opacity = Clamp01(sFade.X);
             root.IsHitTestVisible = sFade.X > 0.5;
 
@@ -9507,7 +9536,8 @@ namespace Kapsula
             ApplyDecor(g);
 
             // «Матовое стекло»: раскрытая панель и строка команд становятся полупрозрачными, а фон за ними размывается.
-            // Капсула и карточки остаются плотными чёрными.
+            // Капсула, карточки и библиотека программ остаются плотными чёрными: библиотека «вытекает» из острова, и сквозь
+            // неё не должен читаться текст окна под ней.
             double glassAmt = GlassOn && !glassFailed && !gameLite ? Clamp01(Math.Max(so[2].X, so[4].X)) : 0;
             shape.Opacity = IslandOpacity * (1 - 0.26 * glassAmt);   // стекло тёмное: фон просвечивает на четверть, текст остаётся читаемым
             if (glassAmt > 0.03)
@@ -9543,15 +9573,19 @@ namespace Kapsula
             else edge.Visibility = Visibility.Hidden;
 
             // Слои сменяют друг друга: уходящий гаснет раньше, чем появляется новый.
-            compactHost.Width = w + 2 * e;
+            compactHost.Width = w + 2 * Ear * ea;   // в полосе ушей нет, но содержимое капсулы стоит, как с ними: отступы рассчитаны на уши
+            if (testBar != null) testBar.Height = CoreHub.BarH / Scale;
+            // Переход в библиотеку и обратно (libTune): слой виден только на последних 40 % пути — уходящий гаснет сразу,
+            // новый проявляется у почти готовой формы; содержимое библиотеки растёт вместе с шириной формы
             for (int i = 0; i < layers.Length; i++)
             {
-                double o = Clamp01((so[i].X - 0.5) * 2);
+                double o = libTune != 0 ? Lib.LayerFade(so[i].X) : Clamp01((so[i].X - 0.5) * 2);
                 layers[i].Opacity = o;
                 layers[i].Visibility = o <= 0 ? Visibility.Hidden : Visibility.Visible;
                 if (layerScale[i] != null)
                 {
                     double sc = 0.9 + 0.1 * Clamp01(so[i].X);
+                    if (i == 5 && libTune != 0) sc = Lib.ContentScale(w, libW);
                     if (i == 3 && cardFlow) sc = 1 + 0.03 * (1 - Clamp01(so[3].X));   // карточка уходит в панель: не сжимается к капсуле, а опускается
                     layerScale[i].ScaleX = sc; layerScale[i].ScaleY = sc;
                 }
@@ -9573,8 +9607,9 @@ namespace Kapsula
             RiderCapture();   // запомнить, где сейчас сидит зверёк: оттуда он и прыгнет
             if (s != 2) { Board eb = BoardFor(page); if (eb != null && eb.Editing) eb.SetEditing(false); RefreshPencil(); }   // панель закрылась — правка закончена
             if (s == 1) RenderMiniVolume();   // ползунок громкости — сразу с текущим значением
-            bool wasFull = state == 2 || state == 4;
+            bool wasFull = state == 2 || state == 4 || state == 5;
             bool wasCmd = state == 4;
+            bool wasLib = state == 5;
             // Карточка ещё на экране, а открывается панель — карточка опускается в неё, а не сжимается к капсуле.
             // Новая карточка появляется как обычно, с прежним значком и текстом.
             if (s == 2 && so[3].X > 0.3) cardFlow = true;
@@ -9612,6 +9647,9 @@ namespace Kapsula
             }
             RenderCompact();
             SetTargets();
+            // в библиотеку и из неё — свои пружины (Library.cs, LibTune); между остальными режимами — как раньше
+            if (s == 5 || wasLib) LibTune(s == 5 ? 1 : 2);
+            else if (libTune != 0) LibTune(0);
             DuckTick();
             RiderRetarget();   // зверёк перебирается туда, где он теперь нужен
             if (walkBack) WalkToIsland();
@@ -9671,7 +9709,7 @@ namespace Kapsula
             if (!Native.GetCursorPos(out pt)) return;
             double x = (pt.X / dpi - Left) / Scale, y = (pt.Y / dpi - Top) / Scale, cx = BaseW / 2;
             int now = Environment.TickCount;
-            // Отцепленному некуда прятаться за край — автоскрытие для него не действует. В вырезе верхней полосы dock.txt (barFit)
+            // Отцепленному некуда прятаться за край — автоскрытие для него не действует. В верхней полосе dock.txt (barFit)
             // тоже: уехавший остров оставил бы в полосе дыру, а ниже полосы он и так не выступает
             if ((AutoHide || appHide) && !detached && !barFit || GamerMode)
             {
@@ -9702,6 +9740,7 @@ namespace Kapsula
                 else if (unchecked(now - enterAt) >= 60) { enterAt = 0; SetState(media.Has && media.Playing && HoverMini ? 1 : 2); }
             }
             else if (state == 4) { }
+            else if (state == 5) LibHover(x, y, cx);   // библиотека держится, пока её не закрыли: щелчок мимо, Esc, запуск
             else if (state == 3)
             {
                 // Карточка события держится, пока на ней курсор, и уходит сама по истечении времени.
@@ -10988,7 +11027,7 @@ namespace Kapsula
             tick++;
             // «Показывать в играх» — остров остаётся на месте, но в облегчённом виде: без пляшущего края, без стекла,
             // зверёк двигается реже. Каждая перерисовка окна поверх игры отнимает у неё кадры.
-            bool fsRaw = FullscreenAppInFront(), showGames = Store.Get("showInGames") == "1";
+            bool fsRaw = !GifRec && FullscreenAppInFront(), showGames = Store.Get("showInGames") == "1";
             InGame = fsRaw || GamerMode;   // для пульта с телефона: в игре он не нажимает за игрока
             bool fs = fsRaw && !showGames && !GamerMode;   // в игровом режиме остров и так спрятан, а уведомления должны доходить
             bool lite = TestGameLite || fsRaw && showGames || GamerMode;
@@ -11021,7 +11060,7 @@ namespace Kapsula
             if (state != 3 && claudeNow != null && claudeNow.Answered) claudeNow = null;
             bool ah = HideAppInFront();
             if (ah != appHide) { appHide = ah; if (!ah) revealUntil = Environment.TickCount + 600; }
-            if (!fs && tick % 6 == 0 && hwnd != IntPtr.Zero && !snipActive)
+            if (!fs && tick % 6 == 0 && hwnd != IntPtr.Zero && !snipActive && !libMenuOpen)   // меню плитки библиотеки — над островом
             {
                 Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
                 WalkerTop();   // гуляющий зверёк — всё равно над островом

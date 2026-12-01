@@ -64,6 +64,13 @@ namespace Kapsula
             if (cMarq != null) { cMarq.Restart(); cDlMarq.Restart(); }                     // капсула: название и игра, которую качает Steam
             if (nTitleMarq != null) { nTitleMarq.Restart(); nArtistMarq.Restart(); }       // мини-плеер: название и исполнитель
             if (titleRun != null) { titleRun.Restart(); artistRun.Restart(); }   // бегущие строки названия и исполнителя на «Главной» — тоже к началу
+            ApplySpringMotion(m);
+        }
+
+        // Только пружины формы и слоёв выбранного характера: их же возвращает библиотека программ после своего
+        // перехода (LibTune), не трогая бегущие строки
+        void ApplySpringMotion(int m)
+        {
             double kw = 250, cw = 23, kh = 250, ch = 23, kr = 250, cr = 26, ko = 340, co = 37;
             switch (m)
             {
@@ -81,7 +88,7 @@ namespace Kapsula
         DispatcherTimer demoTimer;
         public void DemoMotion()
         {
-            if (ForceOpen != -1 || state == 4 || state == 3) return;
+            if (ForceOpen != -1 || state == 4 || state == 5 || state == 3) return;
             if (state == 2 && !pinned && EditingBoard() == null)
             {
                 // уже открыт — свернуть и раскрыть заново, чтобы было видно новый характер

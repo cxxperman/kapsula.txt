@@ -1,10 +1,13 @@
 ﻿# Проверки логики Kapsula без запуска интерфейса: калькулятор, единицы, таймер, напоминания,
 # преобразования текста, чтение QR-кода и распознавание текста.
 # Запуск:  powershell -ExecutionPolicy Bypass -File tests.ps1
+# -Exe путь — проверить другую сборку (например, собранную build.ps1 -Out, пока Kapsula.exe занят); по умолчанию Kapsula.exe рядом
+param([string]$Exe)
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 Add-Type -AssemblyName System.Drawing
-$asm = [Reflection.Assembly]::LoadFile((Join-Path $here 'Kapsula.exe'))
+if (-not $Exe) { $Exe = Join-Path $here 'Kapsula.exe' }
+$asm = [Reflection.Assembly]::LoadFile((Resolve-Path $Exe).Path)
 $script:pass = 0; $script:fail = 0
 
 function T($name, $got, $want) {
@@ -217,6 +220,31 @@ $g2 = (Call 'Steam' 'ParseManifest' @($acf.Replace('"4"', '"1026"'))).Result
 T 'Steam: игра в загрузке не готова' $g2.Ready $false
 $svc = (Call 'Steam' 'ParseManifest' @($acf.Replace('Hades', 'Steamworks Common Redistributables'))).Result
 T 'Steam: служебный пакет пропущен' ($svc -eq $null) $true
+# библиотека программ: какие пакеты Steam — не игры, папка установки, «установлена» с ожидающим обновлением
+foreach ($c in @(@('228980', 'Steamworks Common Redistributables', $true), @('1493710', 'Proton Experimental', $true), @('1887720', 'Proton 8.0', $true), @('1628350', 'Steam Linux Runtime 3.0 (sniper)', $true),
+    @('1', 'Steamworks SDK Redist', $true), @('2', 'Some Game Redistributable', $true), @('250820', 'SteamVR', $false), @('570', 'Dota 2', $false), @('3', 'Protonic Battle', $true), @('4', 'Hades', $false))) {
+    T "Steam: «$($c[1])» — служебный: $($c[2])" ((Call 'Steam' 'IsTool' @($c[0], $c[1])).Result) $c[2]
+}
+$acfDir = "`"AppState`"`n{`n`t`"appid`"`t`t`"570`"`n`t`"name`"`t`t`"Dota 2`"`n`t`"StateFlags`"`t`t`"6`"`n`t`"installdir`"`t`t`"dota 2 beta`"`n}"
+$gd = (Call 'Steam' 'ParseManifest' @($acfDir)).Result
+T 'Steam: папка установки из appmanifest' $gd.InstallDir 'dota 2 beta'
+T 'Steam: ждёт обновления (6) — установлена, но не «готова»' ("" + $gd.Installed + ';' + $gd.Ready) 'True;False'
+T 'Steam: в загрузке (1026) — не установлена' ((Call 'Steam' 'ParseManifest' @($acf.Replace('"4"', '"1026"'))).Result.Installed) $false
+T 'Steam: Proton из appmanifest пропущен' ($null -eq (Call 'Steam' 'ParseManifest' @($acfDir.Replace('Dota 2', 'Proton 9.0'))).Result) $true
+$vdf3 = "`"libraryfolders`"`n{`n`t`"0`"`n`t{`n`t`t`"path`"`t`t`"C:\\Program Files (x86)\\Steam`"`n`t`t`"apps`"`n`t`t{`n`t`t`t`"570`"`t`t`"1`"`n`t`t}`n`t}`n`t`"1`"`n`t{`n`t`t`"path`"`t`t`"E:\\Games\\Steam`"`n`t}`n`t`"2`"`n`t{`n`t`t`"path`"`t`t`"E:\\Games\\Steam`"`n`t}`n}"
+T 'Steam: библиотеки без повторов' (((Call 'Steam' 'LibraryPaths' @($vdf3)).Result) -join ';') 'C:\Program Files (x86)\Steam;E:\Games\Steam'
+T 'Steam: адрес запуска' (Call 'Steam' 'RunUri' @('570')).Result 'steam://rungameid/570'
+# Epic Games: разбор файла .item на строке
+$epic = '{ "FormatVersion": 0, "bIsIncompleteInstall": false, "LaunchExecutable": "FortniteGame/Binaries/Win64/FortniteLauncher.exe", "DisplayName": "Фортнайт", "InstallLocation": "D:/Epic/Fortnite", "CatalogNamespace": "fn", "CatalogItemId": "4fe75bbc5a674f4f9b356b5c90567da5", "AppName": "Fortnite", "bIsExecutable": true, "AppCategories": ["public", "games", "applications"] }'
+$eg = (Call 'Epic' 'ParseItem' @($epic)).Result
+T 'Epic: название' $eg.Name 'Фортнайт'
+T 'Epic: exe игры' $eg.Exe 'D:\Epic\Fortnite\FortniteGame\Binaries\Win64\FortniteLauncher.exe'
+T 'Epic: адрес запуска' $eg.Uri 'com.epicgames.launcher://apps/fn%3A4fe75bbc5a674f4f9b356b5c90567da5%3AFortnite?action=launch&silent=true'
+T 'Epic: дополнение пропущено' ($null -eq (Call 'Epic' 'ParseItem' @($epic.Replace('"public", "games"', '"addons"'))).Result) $true
+T 'Epic: служебный пакет (hidden) пропущен' ($null -eq (Call 'Epic' 'ParseItem' @($epic.Replace('"public", "games"', '"hidden"'))).Result) $true
+T 'Epic: незаконченная установка пропущена' ($null -eq (Call 'Epic' 'ParseItem' @($epic.Replace('"bIsIncompleteInstall": false', '"bIsIncompleteInstall": true'))).Result) $true
+T 'Epic: без exe пропущено' ($null -eq (Call 'Epic' 'ParseItem' @($epic.Replace('FortniteGame/Binaries/Win64/FortniteLauncher.exe', ''))).Result) $true
+T 'Epic: битый JSON — пропуск' ($null -eq (Call 'Epic' 'ParseItem' @('{ не json')).Result) $true
 
 # --- спектр звука: чистый тон должен дать пик ровно в своей частотной ячейке
 $fre = New-Object double[] 1024; $fim = New-Object double[] 1024
@@ -793,6 +821,191 @@ T 'напомни: каждый день' ($rw.Invoke($null, @([DateTime]::Today
 $far = [DateTime]::Today.AddDays(3).AddHours(9)
 T 'напомни: дальше — с датой' ($rw.Invoke($null, @($far, $false))) ($far.ToString('d MMMM', [Globalization.CultureInfo]::GetCultureInfo('ru-RU')) + ' в 9:00')
 
+# --- Библиотека программ (Library.cs): нечёткий поиск, раскладка, транслит, порядок, группы, «Часто», команда хаба
+$libT = $asm.GetType('Kapsula.Lib'); $libItemT = $asm.GetType('Kapsula.LibItem')
+$lm = $libT.GetMethod('Match', [type[]]@([string], [string]))
+T 'библиотека: начало названия' (($lm.Invoke($null, @('Telegram', 'tele'))) -ge 900) $true
+T 'библиотека: начало другого слова' ($lm.Invoke($null, @('Visual Studio Code', 'code'))) 786
+T 'библиотека: подстрока внутри слова' (($lm.Invoke($null, @('OneNote', 'note'))) -ge 400 -and ($lm.Invoke($null, @('OneNote', 'note'))) -lt 600) $true
+T 'библиотека: буквы по началам слов (vsc)' ($lm.Invoke($null, @('Visual Studio Code', 'vsc'))) 360
+T 'библиотека: буквы с пропусками, но плотно (tlgrm)' (($lm.Invoke($null, @('Telegram', 'tlgrm'))) -ge 100 -and ($lm.Invoke($null, @('Telegram', 'tlgrm'))) -lt 200) $true
+T 'библиотека: разбросанные буквы — мимо (тел → Терминал)' ($lm.Invoke($null, @('Терминал', 'тел'))) 0
+T 'библиотека: одна буква посреди слова — мимо' ($lm.Invoke($null, @('Blender', 'e'))) 0
+T 'библиотека: веса — начало > слово > подстрока > буквы' (($lm.Invoke($null, @('Code', 'co'))) -gt ($lm.Invoke($null, @('Visual Code', 'co'))) -and ($lm.Invoke($null, @('Visual Code', 'co'))) -gt ($lm.Invoke($null, @('Unicode', 'co'))) -and ($lm.Invoke($null, @('Unicode', 'cod'))) -gt ($lm.Invoke($null, @('Code Insiders Desktop', 'cid')))) $true
+T 'библиотека: регистр не важен' ($lm.Invoke($null, @('TELEGRAM', 'teLEg'))) ($lm.Invoke($null, @('telegram', 'teleg')))
+T 'библиотека: ё как е' (($lm.Invoke($null, @('Всё ещё', 'все ещ'))) -ge 900) $true
+T 'библиотека: е находит ё' (($lm.Invoke($null, @('Тёмная тема', 'темн'))) -ge 900) $true
+$lv = $libT.GetMethod('Variants')
+T 'библиотека: раскладка — ntktuhfv → телеграм' (($lv.Invoke($null, @(,'ntktuhfv'))) -contains 'телеграм') $true
+T 'библиотека: транслит — телеграм → telegram' (($lv.Invoke($null, @(,'телеграм'))) -contains 'telegram') $true
+$libList = { param([object[]]$items) $l = [Activator]::CreateInstance([System.Collections.Generic.List``1].MakeGenericType($libItemT)); foreach ($i in $items) { $l.Add($i) }; ,$l }
+$li = $libT.GetMethod('Item'); $ls = $libT.GetMethod('Search'); $ln = $libT.GetMethod('Names')
+$apps = & $libList @($li.Invoke($null, @(0, 'Telegram', '')), $li.Invoke($null, @(0, 'Блокнот', '')), $li.Invoke($null, @(0, 'Visual Studio Code', '')), $li.Invoke($null, @(0, 'Телеграм Десктоп', '')))
+T 'библиотека: «ntktuhfv» находит Telegram и Телеграм' ($ln.Invoke($null, @(,$ls.Invoke($null, @($apps, 'ntktuhfv', 24, 5))))) 'Telegram|Телеграм Десктоп'
+T 'библиотека: «телеграм» находит Telegram' ($ln.Invoke($null, @(,$ls.Invoke($null, @($apps, 'телеграм', 24, 5))))) 'Телеграм Десктоп|Telegram'
+T 'библиотека: «telegram» находит Телеграм' ($ln.Invoke($null, @(,$ls.Invoke($null, @($apps, 'telegram', 24, 5))))) 'Telegram|Телеграм Десктоп'
+T 'библиотека: «,kjr» (раскладка) — Блокнот' ($ln.Invoke($null, @(,$ls.Invoke($null, @($apps, ',kjr', 24, 5))))) 'Блокнот'
+T 'библиотека: пустой запрос — ничего' ($ln.Invoke($null, @(,$ls.Invoke($null, @($apps, '  ', 24, 5))))) ''
+$mixed = & $libList @($li.Invoke($null, @(2, 'Звук: команда', 'звук')), $li.Invoke($null, @(1, 'Звук', 'звук|громкость')), $li.Invoke($null, @(0, 'Звукозапись', '')), $li.Invoke($null, @(0, 'Мой звук', '')))
+T 'библиотека: порядок — программы, параметры, команды' ($ln.Invoke($null, @(,$ls.Invoke($null, @($mixed, 'звук', 24, 5))))) 'Звукозапись|Мой звук|Звук|Звук: команда'
+T 'библиотека: программ — не больше заданного' ($ln.Invoke($null, @(,$ls.Invoke($null, @($mixed, 'звук', 1, 5))))) 'Звукозапись|Звук|Звук: команда'
+$si = $libT.GetMethod('SettingItems').Invoke($null, @())
+T 'библиотека: параметры — громкость → ms-settings:sound' (($ls.Invoke($null, @($si, 'громкость', 24, 5)))[0].Key) 'ms-settings:sound'
+T 'библиотека: параметры — wifi по-английски' (($ls.Invoke($null, @($si, 'wifi', 24, 5)))[0].Key) 'ms-settings:network-wifi'
+T 'библиотека: параметры — обои' (($ls.Invoke($null, @($si, 'обои', 24, 5)))[0].Key) 'ms-settings:personalization-background'
+T 'библиотека: параметры — подпись «Параметры Windows»' ($si[0].Sub) 'Параметры Windows'
+$cmdKeys = @(); foreach ($c in $libT.GetField('IslandCmds').GetValue($null)) { $cmdKeys += $c.Id }
+T 'библиотека: команды строки острова — одна таблица' ($cmdKeys -join ',') 'camera,lock,theme,settings,light,chat,dictate,qr,record,snip,color'
+$lg = $libT.GetMethod('Group')
+foreach ($c in @(@('Telegram', '', '', '', 'Общение'), @('Steam', '', '', '', 'Игры'), @('Rockstar Games Launcher', '', '', '', 'Игры'), @('Visual Studio Code', 'C:\x\Code.exe', '', '', 'Разработка'), @('Git Bash', '', '', 'Git', 'Разработка'),
+    @('Blender 4.2', '', '', 'Blender Foundation', 'Творчество'), @('Блокнот', '', '', '', 'Утилиты'), @('Калькулятор', '', 'Microsoft.WindowsCalculator_8wekyb3d8bbwe!App', '', 'Утилиты'),
+    @('Firefox', '', '', '', 'Другое'), @('EarTrumpet', '', '', '', 'Другое'), @('Что-то', '', '', 'Steam', 'Игры'), @('Средство X', '', '', 'Средства разработки', 'Разработка'))) {
+    T "библиотека: группа «$($c[0])»" ($lg.Invoke($null, @($c[0], $c[1], $c[2], $c[3]))) $c[4]
+}
+$hw = $libT.GetMethod('HasWord')
+T 'библиотека: слово целиком — «ea» не находит EarTrumpet' ($hw.Invoke($null, @('eartrumpet', 'ea'))) $false
+T 'библиотека: слово целиком — «ea app»' ($hw.Invoke($null, @('ea app', 'ea'))) $true
+T 'библиотека: начало слова со звёздочкой' ($hw.Invoke($null, @('средства разработки', 'разработ*'))) $true
+$gt = $libT.GetMethod('GroupsText')
+T 'библиотека: группы по порядку, внутри — по имени, пустых нет' ($gt.Invoke($null, @(,(& $libList @($li.Invoke($null, @(0, 'Steam', '')), $li.Invoke($null, @(0, 'Блокнот', '')), $li.Invoke($null, @(0, 'Discord', '')), $li.Invoke($null, @(0, 'Minecraft', '')), $li.Invoke($null, @(0, 'Firefox', ''))))))) 'Общение:Discord;Игры:Minecraft,Steam;Утилиты:Блокнот;Другое:Firefox'
+$pr = $libT.GetMethod('ParseRuns'); $fr = $libT.GetMethod('FormatRuns'); $fq = $libT.GetMethod('Frequent')
+$runs = $pr.Invoke($null, @(,'0:Steam*2|0:Блокнот*5|битое|0:Discord*x|0:Firefox*0'))
+T 'библиотека: счётчики — битые пропускаются' ($fr.Invoke($null, @(,$runs))) '0:Блокнот*5|0:Steam*2'
+$five = & $libList @($li.Invoke($null, @(0, 'Steam', '')), $li.Invoke($null, @(0, 'Блокнот', '')), $li.Invoke($null, @(0, 'Discord', '')))
+T 'библиотека: «Часто» — по числу запусков' ($ln.Invoke($null, @(,$fq.Invoke($null, @($five, $runs, 8))))) 'Блокнот|Steam'
+T 'библиотека: «Часто» — не больше заданного' ($ln.Invoke($null, @(,$fq.Invoke($null, @($five, $runs, 1))))) 'Блокнот'
+T 'библиотека: «Часто» — пока запусков нет, ряда нет' ($fq.Invoke($null, @($five, $pr.Invoke($null, @(,'')), 8))).Count 0
+$sk = $libT.GetMethod('SkipShortcut')
+foreach ($c in @(@('Uninstall Foo', 'C:\f\unins000.exe', $true), @('Справка Foo', 'C:\f\foo.exe', $true), @('Foo Website', '', $true), @('Foo', 'C:\f\readme.txt', $true), @('Foo', 'C:\f\help.chm', $true), @('Foo', 'C:\f\x.url', $true), @('EA Updater', 'C:\f\u.exe', $true), @('Foo', 'C:\f\foo.exe', $false), @('Удалённый помощник', '', $false))) {
+    T "библиотека: ярлык «$($c[0])» → $($c[1])" ($sk.Invoke($null, @($c[0], $c[1]))) $c[2]
+}
+$ak = $libT.GetMethod('AppKey')
+T 'библиотека: ключ ярлыка — по цели' ($ak.Invoke($null, @('C:\Start\Foo.lnk', 'C:\Foo\Foo.EXE', $null))) 'lnk:c:\foo\foo.exe'
+T 'библиотека: ключ программы магазина — AUMID' ($ak.Invoke($null, @($null, $null, 'Microsoft.WindowsCalculator_8wekyb3d8bbwe!App'))) 'app:microsoft.windowscalculator_8wekyb3d8bbwe!app'
+T 'библиотека: имя значка на диске — одно и то же' ($libT.GetMethod('IconFile').Invoke($null, @(,'lnk:c:\foo.exe'))) ($libT.GetMethod('IconFile').Invoke($null, @(,'lnk:c:\foo.exe')))
+$tl = $libT.GetMethod('ToLine'); $fl = $libT.GetMethod('FromLine')
+$back = $fl.Invoke($null, @(,$tl.Invoke($null, @(,$li.Invoke($null, @(0, 'Steam', '')))))); T 'библиотека: строка списка на диске туда и обратно' ($back.Name + '|' + $back.Key) 'Steam|0:Steam'
+T 'библиотека: битая строка списка — пропуск' ($null -eq $fl.Invoke($null, @(,'только\tдва'))) $true
+$ps = $libT.GetMethod('PanelSize')
+T 'библиотека: панель на 1920×1040 — 680×520 (шире не вмещает окно острова)' (& { $s = $ps.Invoke($null, @([double]1920, [double]1040, [double]1, [double]680, [double]680)); "$($s.Width);$($s.Height)" }) '680;520'
+T 'библиотека: маленький экран — не меньше 560×400' (& { $s = $ps.Invoke($null, @([double]800, [double]500, [double]1, [double]680, [double]680)); "$($s.Width);$($s.Height)" }) '560;400'
+T 'библиотека: крупный остров (1,25) на 1366×728 — по 60 % и 70 %' (& { $s = $ps.Invoke($null, @([double]1366, [double]728, [double]1.25, [double]680, [double]680)); "$($s.Width);$($s.Height)" }) '655;407'
+$qa = $libT.GetMethod('QueryArg')
+foreach ($c in @(@($null, $true, ''), @('  тел ', $true, 'тел'), @("a`nb", $true, 'a b'), @(('я' * 150), $true, ('я' * 100)), @(42, $false, ''), @($true, $false, ''))) {
+    $r = Call 'Lib' 'QueryArg' @($c[0], $null)
+    T "библиотека: аргумент query «$($c[0])»" ("" + $r.Result + '|' + $r.Args[1]) ("" + $c[1] + '|' + $c[2])
+}
+T 'библиотека: имя команды хаба' ($asm.GetType('Kapsula.CoreHub').GetField('LibraryToggle').GetValue($null)) 'library.toggle'
+# движение остров ⇄ библиотека: кривая Fluent, пружины без перелёта, длительности, слои, решение по library.toggle
+$fe = $libT.GetMethod('FluentEase'); $cw = $libT.GetMethod('CritW'); $cr = $libT.GetMethod('CritRemain'); $nov = $libT.GetMethod('NoOvershootV')
+T 'библиотека: кривая Fluent — от 0 до 1' ("" + $fe.Invoke($null, @([double]0)) + ';' + $fe.Invoke($null, @([double]1)) + ';' + $fe.Invoke($null, @([double]-1)) + ';' + $fe.Invoke($null, @([double]2))) '0;1;0;1'
+T 'библиотека: кривая Fluent — середина уже почти у цели (0,89)' ([Math]::Round($fe.Invoke($null, @([double]0.5)), 2)) 0.89
+$mono = $true; $prev = 0.0; for ($i = 1; $i -le 100; $i++) { $y = $fe.Invoke($null, @([double]($i / 100))); if ($y -lt $prev -or $y -gt 1) { $mono = $false }; $prev = $y }
+T 'библиотека: кривая Fluent — без перелёта и возврата' $mono $true
+$wo = $cw.Invoke($null, @([double]$libT.GetField('OpenMs').GetValue($null))); $wc = $cw.Invoke($null, @([double]$libT.GetField('CloseMs').GetValue($null)))
+T 'библиотека: открытие 300 мс, закрытие 200 мс' ("" + $libT.GetField('OpenMs').GetValue($null) + ';' + $libT.GetField('CloseMs').GetValue($null)) '300;200'
+T 'библиотека: к концу открытия пройдено 98 % пути' ([Math]::Round($cr.Invoke($null, @($wo, [double]0.3)), 3)) 0.02
+T 'библиотека: к концу закрытия пройдено 98 % пути' ([Math]::Round($cr.Invoke($null, @($wc, [double]0.2)), 3)) 0.02
+T 'библиотека: 95 % пути открытия — в пределах 167–333 мс' (& { $t = 0.0; while ($cr.Invoke($null, @($wo, [double]$t)) -gt 0.05) { $t += 0.001 }; $t -ge 0.167 -and $t -le 0.333 }) $true
+T 'библиотека: 95 % пути закрытия — быстрее открытия, 150–200 мс' (& { $t = 0.0; while ($cr.Invoke($null, @($wc, [double]$t)) -gt 0.05) { $t += 0.001 }; $t -ge 0.150 -and $t -le 0.200 }) $true
+# пружина с критическим затуханием, прерванная на полпути: из текущего места и скорости, без перелёта (шаг как у Spring)
+$spT = $asm.GetType('Kapsula.Spring')
+function SpringRun($x, $v, $target, $w) {
+    $sp = [Activator]::CreateInstance($spT, @([double]$x, [double]($w * $w), [double](2 * $w)))
+    $spT.GetField('Target').SetValue($sp, [double]$target)
+    $spT.GetField('V').SetValue($sp, [double]$nov.Invoke($null, @([double]$x, [double]$target, [double]$v, [double]$w)))
+    $over = 0.0; $steps = 0
+    while ($spT.GetMethod('Step').Invoke($sp, @([double](1 / 60))) -and $steps -lt 600) {
+        $steps++; $X = $spT.GetField('X').GetValue($sp)
+        $o = if ($target -ge $x) { $X - $target } else { $target - $X }
+        if ($o -gt $over) { $over = $o }
+    }
+    return @{ Over = $over; Ms = $steps * 1000 / 60 }
+}
+$r = SpringRun 220 0 680 $wo;    T 'библиотека: форма открывается без перелёта' ($r.Over -lt 0.05) $true
+$r = SpringRun 680 0 220 $wc;    T 'библиотека: форма закрывается без перелёта' ($r.Over -lt 0.05) $true
+$r = SpringRun 400 4000 220 $wc; T 'библиотека: закрытие посреди открытия — назад без перелёта' ($r.Over -lt 0.05) $true
+$r = SpringRun 400 -9000 220 $wc; T 'библиотека: слишком быстрый разгон к цели срезается — без перелёта' ($r.Over -lt 0.05) $true
+T 'библиотека: скорость, что перелетела бы цель, срезана до предельной' ($nov.Invoke($null, @([double]400, [double]220, [double]-9000, [double]10))) -1800
+T 'библиотека: скорость от цели не трогается' ($nov.Invoke($null, @([double]400, [double]220, [double]500, [double]10))) 500
+$lf = $libT.GetMethod('LayerFade')
+T 'библиотека: слой виден только на последних 40 % пути' ("" + $lf.Invoke($null, @([double]0.5)) + ';' + $lf.Invoke($null, @([double]0.6)) + ';' + $lf.Invoke($null, @([double]0.8)) + ';' + $lf.Invoke($null, @([double]1))) '0;0;0.5;1'
+$cs = $libT.GetMethod('ContentScale')
+T 'библиотека: содержимое по ширине формы, от 0,75 до 1' ("" + $cs.Invoke($null, @([double]340, [double]680)) + ';' + $cs.Invoke($null, @([double]612, [double]680)) + ';' + $cs.Invoke($null, @([double]700, [double]680))) '0.75;0.9;1'
+$ts = $libT.GetMethod('TailSnap')
+T 'библиотека: хвост формы встаёт на место, а не тянется' ("" + $ts.Invoke($null, @([double]679, [double]680, [double]20)) + ';' + $ts.Invoke($null, @([double]676, [double]680, [double]20)) + ';' + $ts.Invoke($null, @([double]679, [double]680, [double]300)) + ';' + $ts.Invoke($null, @([double]680, [double]680, [double]0))) 'True;False;False;False'
+$ta = $libT.GetMethod('ToggleAction')
+foreach ($c in @(@($false, -1, -1, 1, 'закрыта — открыть'), @($true, -1, -1, 2, 'открыта — закрыть'), @($true, 40, -1, 0, 'дубль через 40 мс — дребезг'),
+    @($false, 40, -1, 0, 'дубль закрытия через 40 мс — дребезг'), @($true, 120, -1, 2, 'через 120 мс снова — закрыть (прерывание)'), @($false, 120, -1, 1, 'через 120 мс после закрытия — открыть снова'),
+    @($false, -1, 100, 0, 'щелчок по кнопке dock.txt закрыл, следом команда — не открывать'), @($false, 2000, 400, 1, 'щелчок мимо давно — открыть'))) {
+    T "библиотека: library.toggle — $($c[4])" ($ta.Invoke($null, @([bool]$c[0], [int]$c[1], [int]$c[2]))) $c[3]
+}
+$cod = $libT.GetMethod('CloseOnDeactivate')
+T 'библиотека: уход фокуса сразу после открытия — не закрывать' ("" + $cod.Invoke($null, @([int]50)) + ';' + $cod.Invoke($null, @([int]600)) + ';' + $cod.Invoke($null, @([int]-1))) 'False;True;True'
+$since = $libT.GetMethod('Since')
+T 'библиотека: прошло мс — отметки нет, обычно и через переполнение счётчика' ("" + $since.Invoke($null, @([int]0, [int]500)) + ';' + $since.Invoke($null, @([int]101, [int]500)) + ';' + $since.Invoke($null, @([int]2147483601, [int]-2147483646))) '-1;399;49'
+# закрепление, «Недавние», разделы, игры и ярлыки
+$lpk = $libT.GetMethod('ParseKeys'); $lfk = $libT.GetMethod('FormatKeys'); $ltp = $libT.GetMethod('TogglePin'); $lbk = $libT.GetMethod('ByKeys'); $pr2 = $libT.GetMethod('PushRecent'); $wo2 = $libT.GetMethod('Without')
+T 'библиотека: закрепы — разбор без повторов и пустых' ($lfk.Invoke($null, @(,$lpk.Invoke($null, @(,'0:Steam||0:Блокнот|0:Steam| '))))) '0:Steam|0:Блокнот'
+$pins = $lpk.Invoke($null, @(,'0:Steam'))
+$pins = $ltp.Invoke($null, @($pins, '0:Discord')); $pins = $ltp.Invoke($null, @($pins, '0:Блокнот'))
+T 'библиотека: закрепы — в порядке закрепления' ($lfk.Invoke($null, @(,$pins))) '0:Steam|0:Discord|0:Блокнот'
+T 'библиотека: закрепы — повторное закрепление открепляет' ($lfk.Invoke($null, @(,$ltp.Invoke($null, @($pins, '0:Discord'))))) '0:Steam|0:Блокнот'
+T 'библиотека: закрепы — ключ с «|» не записывается' ($lfk.Invoke($null, @(,([string[]]@('a', 'b|c', 'a', 'd'))))) 'a|d'
+$papps = & $libList @($li.Invoke($null, @(0, 'Steam', '')), $li.Invoke($null, @(0, 'Блокнот', '')), $li.Invoke($null, @(0, 'Discord', '')), $li.Invoke($null, @(0, 'Firefox', '')))
+$pins2 = $lpk.Invoke($null, @(,'0:Discord|0:Пропавшая|0:Steam'))
+T 'библиотека: закреплённые по порядку, пропавшая программа тихо не показывается' ($ln.Invoke($null, @(,$lbk.Invoke($null, @($papps, $pins2, [int]::MaxValue, $null))))) 'Discord|Steam'
+T 'библиотека: пропавшая программа из закрепов не удаляется' ($lfk.Invoke($null, @(,$pins2))) '0:Discord|0:Пропавшая|0:Steam'
+$pinSet = [System.Collections.Generic.HashSet[string]]::new(); [void]$pinSet.Add('0:Discord'); [void]$pinSet.Add('0:Steam')
+T 'библиотека: закреплённые не повторяются в группах' ($gt.Invoke($null, @(,$wo2.Invoke($null, @($papps, $pinSet))))) 'Утилиты:Блокнот;Другое:Firefox'
+$lrec = $lpk.Invoke($null, @(,'0:Steam|0:Блокнот'))
+$lrec = $pr2.Invoke($null, @($lrec, '0:Firefox')); $lrec = $pr2.Invoke($null, @($lrec, '0:Steam'))
+T 'библиотека: «Недавние» — последний запуск первым, без повторов' ($lfk.Invoke($null, @(,$lrec))) '0:Steam|0:Firefox|0:Блокнот'
+$many = [string[]]@(); for ($i = 0; $i -lt 30; $i++) { $many = $pr2.Invoke($null, @($many, "k$i")) }
+T 'библиотека: «Недавние» — хранятся 20 последних' ("" + $many.Count + ';' + $many[0] + ';' + $many[19]) '20;k29;k10'
+T 'библиотека: «Недавние» — до 8, без закреплённых' ($ln.Invoke($null, @(,$lbk.Invoke($null, @($papps, $lrec, [int]8, $pinSet))))) 'Firefox|Блокнот'
+T 'библиотека: «Недавние» — не больше заданного' ($ln.Invoke($null, @(,$lbk.Invoke($null, @($papps, $lrec, [int]1, $null))))) 'Steam'
+$lns = $libT.GetMethod('NextSection')
+$secs = [System.Collections.Generic.List[int]]::new(); foreach ($x in 0, 4, 9) { $secs.Add($x) }
+T 'библиотека: Tab — к следующему разделу и по кругу' ("" + $lns.Invoke($null, @($secs, 0, $false, 12)) + ';' + $lns.Invoke($null, @($secs, 6, $false, 12)) + ';' + $lns.Invoke($null, @($secs, 10, $false, 12))) '4;9;0'
+T 'библиотека: Shift+Tab — к началу раздела, от него — к предыдущему' ("" + $lns.Invoke($null, @($secs, 6, $true, 12)) + ';' + $lns.Invoke($null, @($secs, 4, $true, 12)) + ';' + $lns.Invoke($null, @($secs, 0, $true, 12))) '4;0;9'
+$lws = $libT.GetMethod('WheelStep')
+T 'библиотека: колёсико — доезжает без перелёта' (& { $p = 0.0; $over = $false; for ($i = 0; $i -lt 60; $i++) { $p = $lws.Invoke($null, @($p, [double]300, [double](1 / 60))); if ($p -gt 300) { $over = $true } }; "$over;$p" }) 'False;300'
+T 'библиотека: колёсико — 95 % пути за 200 мс' (& { $p = 0.0; for ($i = 0; $i -lt 12; $i++) { $p = $lws.Invoke($null, @($p, [double]100, [double](1 / 60))) }; $p -ge 94 -and $p -le 96 }) $true
+# порядок поиска: поровну по весу — чаще запускаемое выше
+$a1 = $li.Invoke($null, @(0, 'Steam Деки', '')); $a2 = $li.Invoke($null, @(0, 'Steam Лыжи', '')); $a2.Runs = 5
+T 'библиотека: равный вес — выше то, что чаще запускали' ($ln.Invoke($null, @(,$ls.Invoke($null, @((& $libList @($a1, $a2)), 'steam', 24, 5))))) 'Steam Лыжи|Steam Деки'
+$lsr = $libT.GetMethod('SteamRunId')
+foreach ($c in @(@('steam://rungameid/570', '', '570'), @('C:\Steam\steam.exe', 'steam://rungameid/730', '730'), @('C:\Steam\steam.exe', '-applaunch 440 -novid', '440'), @('C:\Other\other.exe', '-applaunch 440', ''), @('C:\Foo\foo.exe', '', ''), @('steam://run/105600', '', '105600'))) {
+    T "библиотека: игра Steam в ярлыке «$($c[0]) $($c[1])»" ($lsr.Invoke($null, @($c[0], $c[1]))) $c[2]
+}
+$lil = $libT.GetMethod('IconLocPath')
+T 'библиотека: IconLocation «,0» — пусто' ($lil.Invoke($null, @(,',0'))) ''
+T 'библиотека: IconLocation с номером' ($lil.Invoke($null, @(,'C:\Foo\foo.ico,3'))) 'C:\Foo\foo.ico'
+T 'библиотека: IconLocation с переменной' ($lil.Invoke($null, @(,'%SystemRoot%\system32\shell32.dll,-25'))) ([Environment]::ExpandEnvironmentVariables('%SystemRoot%\system32\shell32.dll'))
+# ярлык на переехавшую программу: Squirrel (app-x.y.z) и папки версий — на временных папках
+$lmt = $libT.GetMethod('MovedTarget')
+$tmpM = Join-Path ([IO.Path]::GetTempPath()) ('kapsula-moved-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force (Join-Path $tmpM 'FACEIT\app-2.7.0'), (Join-Path $tmpM 'FACEIT\app-2.8.0'), (Join-Path $tmpM 'Blox\Versions\version-new') | Out-Null
+'a' | Set-Content (Join-Path $tmpM 'FACEIT\app-2.7.0\FACEIT.exe'); 'b' | Set-Content (Join-Path $tmpM 'FACEIT\app-2.8.0\FACEIT.exe'); 'c' | Set-Content (Join-Path $tmpM 'Blox\Versions\version-new\Player.exe')
+(Get-Item (Join-Path $tmpM 'FACEIT\app-2.7.0\FACEIT.exe')).LastWriteTimeUtc = (Get-Date).ToUniversalTime().AddDays(-30)
+T 'библиотека: Squirrel — свежая папка app-*' ($lmt.Invoke($null, @(,[string](Join-Path $tmpM 'FACEIT\FACEIT.exe')))) (Join-Path $tmpM 'FACEIT\app-2.8.0\FACEIT.exe')
+T 'библиотека: папка версий — соседняя версия' ($lmt.Invoke($null, @(,[string](Join-Path $tmpM 'Blox\Versions\version-old\Player.exe')))) (Join-Path $tmpM 'Blox\Versions\version-new\Player.exe')
+T 'библиотека: файл на месте — он сам' ($lmt.Invoke($null, @(,[string](Join-Path $tmpM 'Blox\Versions\version-new\Player.exe')))) (Join-Path $tmpM 'Blox\Versions\version-new\Player.exe')
+T 'библиотека: не нашлось — пусто' ($lmt.Invoke($null, @(,[string](Join-Path $tmpM 'Nope\nope.exe')))) ''
+Remove-Item -Recurse -Force $tmpM
+$lge = $libT.GetMethod('GameExe')
+$lgf = [System.Collections.Generic.List[System.Collections.Generic.KeyValuePair[string,long]]]::new()
+foreach ($x in @(@('D:\G\unins000.exe', 900), @('D:\G\UnityCrashHandler64.exe', 800), @('D:\G\Hozy.exe', 10), @('D:\G\vc_redist.x64.exe', 700))) { $lgf.Add([System.Collections.Generic.KeyValuePair[string,long]]::new([string]$x[0], [long]$x[1])) }
+T 'библиотека: exe игры — похожий названием, не установщик и не отчёт об ошибках' ($lge.Invoke($null, @($lgf, 'Hozy', 'Hozy'))) 'D:\G\Hozy.exe'
+$gf2 = [System.Collections.Generic.List[System.Collections.Generic.KeyValuePair[string,long]]]::new()
+foreach ($x in @(@('D:\G\a.exe', 10), @('D:\G\b.exe', 500), @('D:\G\setup.exe', 900))) { $gf2.Add([System.Collections.Generic.KeyValuePair[string,long]]::new([string]$x[0], [long]$x[1])) }
+T 'библиотека: exe игры — иначе самый крупный' ($lge.Invoke($null, @($gf2, 'Тихая гавань', 'Quiet'))) 'D:\G\b.exe'
+$gi = $li.Invoke($null, @(0, 'Visual Studio Code', '')); $gi.Group = 'Игры'
+T 'библиотека: заданная группа (игры Steam) главнее названия' ($gt.Invoke($null, @(,(& $libList @($gi))))) 'Игры:Visual Studio Code'
+$gi.Key = 'steam:570'; $back2 = $fl.Invoke($null, @(,$tl.Invoke($null, @(,$gi))))
+T 'библиотека: группа игры переживает список на диске' ($back2.Group + '|' + $back2.Key) 'Игры|steam:570'
+T 'библиотека: список прежней версии (6 полей) читается' ($fl.Invoke($null, @(,"k`tИмя`tp`tt`ta`tf"))).Group ''
 # --- Хаб dev.txt: что Kapsula рассказывает другим приложениям (CoreHub.cs) — музыка, погода, календарь, непрочитанное, нагрузка
 Add-Type -AssemblyName System.Web.Extensions
 $chT = $asm.GetType('Kapsula.CoreHub')
@@ -1019,18 +1232,38 @@ T 'полоса: в dock.settings включена' ($tbo.Invoke($null, @(,(& $d
 T 'полоса: в dock.settings выключена' ($tbo.Invoke($null, @(,(& $dockSet 'false')))) $false
 T 'полоса: dock.txt отключился (null)' ($tbo.Invoke($null, @(,$null))) $false
 T 'полоса: чужой вид настроек' ($tbo.Invoke($null, @(,($hubJs.DeserializeObject('{"groups":"x"}'))))) $false
+# автоскрытие полосы (topBarAutoHide): спрятанная полоса места не занимает — для острова её нет
+$dockSetAh = { param($top, $ah) $hubJs.DeserializeObject('{"groups":[{"title":"","items":[{"key":"autoHide","type":"switch","value":false}]},{"title":"Панель","items":[{"key":"topBar","type":"switch","value":' + $top + '},{"key":"topBarAutoHide","type":"switch","value":' + $ah + '}]}]}') }
+T 'полоса: включена, но с автоскрытием — её нет' ($tbo.Invoke($null, @(,(& $dockSetAh 'true' 'true')))) $false
+T 'полоса: включена, автоскрытие выключено — есть' ($tbo.Invoke($null, @(,(& $dockSetAh 'true' 'false')))) $true
+T 'полоса: выключена, автоскрытие выключено — нет' ($tbo.Invoke($null, @(,(& $dockSetAh 'false' 'false')))) $false
+T 'полоса: выключена и с автоскрытием — нет' ($tbo.Invoke($null, @(,(& $dockSetAh 'false' 'true')))) $false
+T 'полоса: без ключа topBarAutoHide и включена — по topBar' ($tbo.Invoke($null, @(,(& $dockSet 'true')))) $true
+T 'полоса: без ключа topBarAutoHide и выключена — по topBar' ($tbo.Invoke($null, @(,(& $dockSet 'false')))) $false
+# вид дока — выбор view: полоса только у "topbar"; старый переключатель topBar — только если view нет
+$dockView = { param($view, $top, $ah) $hubJs.DeserializeObject('{"groups":[{"title":"Вид","items":[{"key":"view","type":"choice","value":"' + $view + '"},{"key":"topBar","type":"switch","value":' + $top + '},{"key":"topBarAutoHide","type":"switch","value":' + $ah + '}]}]}') }
+T 'полоса: вид «полоса сверху»' ($tbo.Invoke($null, @(,(& $dockView 'topbar' 'false' 'false')))) $true
+T 'полоса: вид «панель» — её нет, даже при старом topBar' ($tbo.Invoke($null, @(,(& $dockView 'panel' 'true' 'false')))) $false
+T 'полоса: вид «док» — её нет' ($tbo.Invoke($null, @(,(& $dockView 'dock' 'false' 'false')))) $false
+T 'полоса: вид «полоса сверху» с автоскрытием — её нет' ($tbo.Invoke($null, @(,(& $dockView 'topbar' 'false' 'true')))) $false
+T 'полоса: автоскрытие dock.txt (autoHide) — не автоскрытие полосы' ($tbo.Invoke($null, @(,($hubJs.DeserializeObject('{"groups":[{"items":[{"key":"autoHide","value":true},{"key":"topBar","value":true}]}]}'))))) $true
+T 'полоса: в константе — 32 точки' ($chT.GetField('BarH').GetValue($null)) 32
 $bf = $chT.GetMethod('BarFits')
-T 'полоса: включена и dock.txt на связи — остров в вырезе' ($bf.Invoke($null, @($true, $true, $true))) $true
+T 'полоса: включена и dock.txt на связи — остров в полосе' ($bf.Invoke($null, @($true, $true, $true))) $true
 T 'полоса: dock.txt не на связи — как раньше' ($bf.Invoke($null, @($true, $false, $true))) $false
 T 'полоса: выключена — как раньше' ($bf.Invoke($null, @($false, $true, $true))) $false
 T 'полоса: остров отцеплен или на другом мониторе — как раньше' ($bf.Invoke($null, @($true, $true, $false))) $false
 $rh = $chT.GetMethod('RestHeight')
-T 'полоса: высота в покое — ровно полоса' ($rh.Invoke($null, @($true, [double]34, [double]1))) 26
-T 'полоса: своя высота повыше — всё равно полоса' ($rh.Invoke($null, @($true, [double]48, [double]1))) 26
-T 'полоса: остров крупнее (масштаб 1,3) — на экране те же 26' ([math]::Round($rh.Invoke($null, @($true, [double]34, [double]1.3)) * 1.3, 6)) 26
+T 'полоса: высота в покое — ровно полоса' ($rh.Invoke($null, @($true, [double]34, [double]1))) 32
+T 'полоса: своя высота повыше — всё равно полоса' ($rh.Invoke($null, @($true, [double]48, [double]1))) 32
+T 'полоса: остров крупнее (масштаб 1,3) — на экране те же 32' ([math]::Round($rh.Invoke($null, @($true, [double]34, [double]1.3)) * 1.3, 6)) 32
 T 'полоса: без полосы — своя высота' ($rh.Invoke($null, @($false, [double]34, [double]1))) 34
 T 'полоса: без полосы — своя высота из настроек' ($rh.Invoke($null, @($false, [double]48, [double]1.3))) 48
+$rw = $chT.GetMethod('RestWidth')
+T 'полоса: ширина в покое без полосы — капсула и два уха' ($rw.Invoke($null, @([double]190, $false, [double]8))) 206
+T 'полоса: ширина в покое в полосе — без ушей, только капсула' ($rw.Invoke($null, @([double]190, $true, [double]8))) 190
 $ist = $chT.GetMethod('IslandState')
+T 'полоса: kapsula.island в полосе, масштаб 1,25 — капсула без ушей на экране' (HubJson $ist.Invoke($null, @($rw.Invoke($null, @([double]190, $true, [double]8)), [double]1.25, $false))) '{"width":238,"expanded":false}'
 T 'полоса: kapsula.island в покое' (HubJson $ist.Invoke($null, @([double]206, [double]1, $false))) '{"width":206,"expanded":false}'
 T 'полоса: kapsula.island раскрыт, масштаб 1,25 — ширина на экране вверх' (HubJson $ist.Invoke($null, @([double]206.5, [double]1.25, $true))) '{"width":259,"expanded":true}'
 $chg = $chT.GetMethod('Changed'); $memo = [System.Collections.Generic.Dictionary[string,string]]::new()
@@ -1371,6 +1604,75 @@ foreach ($c in @(@('general', '--page general'), @('games', '--page games'), @($
     T "core.txt: запуск на странице «$($c[0])»" ($ca.Invoke($null, @($c[0]))) $c[1]
 }
 T 'core.txt: строки «Настраивается в core.txt» — у каждой группы своя' (@($swT.GetField('CoreStartup').GetValue($null), $swT.GetField('CoreGames').GetValue($null), $swT.GetField('CoreFamily').GetValue($null)) | Sort-Object -Unique).Count 3
+# --- моды Windhawk в explorer (Explorer.cs): имена, память значков, сопоставление непрочитанного и родной «Пуск»
+$exT = $asm.GetType('Kapsula.ExplorerBridge')
+$exName = $exT.GetMethod('Name'); $exClean = $exT.GetMethod('CleanSuffix')
+T 'explorer: класс окна без проверочного суффикса' ($exName.Invoke($null, @('DevTxt.Kapsula.Bridge', $null))) 'DevTxt.Kapsula.Bridge'
+T 'explorer: проверочный суффикс' ($exName.Invoke($null, @('Local\devtxt.kapsula.badges', 't1'))) 'Local\devtxt.kapsula.badges.t1'
+T 'explorer: суффикс без лишних знаков' ($exClean.Invoke($null, @('a b\c.1'))) 'abc1'
+T 'explorer: пустой суффикс — его нет' ($null -eq $exClean.Invoke($null, @(''))) $true
+T 'explorer: размер памяти значков' ($exT.GetField('Size').GetValue($null)) 16780
+$kvT = [System.Collections.Generic.KeyValuePair[string,int]]
+$exSer = $exT.GetMethod('Serialize')
+# список — массивом KeyValuePair: так он доходит до метода как IList, а не разворачивается PowerShell
+function ExSer($list) { $a = New-Object object[] 1; if ($null -ne $list) { $a[0] = [System.Collections.Generic.KeyValuePair[string,int][]]$list.ToArray() }; $exSer.Invoke($null, $a) }
+$l = New-Object 'System.Collections.Generic.List[System.Collections.Generic.KeyValuePair[string,int]]'
+$l.Add((New-Object $kvT 'Discord.exe', 3)); $l.Add((New-Object $kvT 'steam.exe', -1)); $l.Add((New-Object $kvT 'zero.exe', 0)); $l.Add((New-Object $kvT ('x' * 300), 150))
+$b = [byte[]](ExSer $l)
+T 'значки: длина блока' $b.Length 16780
+T 'значки: версии — нули' ([BitConverter]::ToUInt32($b, 0) + [BitConverter]::ToUInt32($b, 4)) 0
+T 'значки: записей три (ноль не пишется)' ([BitConverter]::ToUInt32($b, 8)) 3
+T 'значки: ключ первой записи — в нижнем регистре' ([Text.Encoding]::Unicode.GetString($b, 12, 22)) 'discord.exe'
+T 'значки: после ключа — ноль' ([BitConverter]::ToUInt16($b, 12 + 22)) 0
+T 'значки: число первой записи' ([BitConverter]::ToInt32($b, 12 + 520)) 3
+T 'значки: вторая запись — со смещения 536' ([Text.Encoding]::Unicode.GetString($b, 12 + 524, 18)) 'steam.exe'
+T 'значки: точка — минус один' ([BitConverter]::ToInt32($b, 12 + 524 + 520)) -1
+T 'значки: длинный ключ обрезан до 259 знаков' ([Text.Encoding]::Unicode.GetString($b, 12 + 2 * 524, 518)) ('x' * 259)
+T 'значки: у длинного ключа в конце ноль' ([BitConverter]::ToUInt16($b, 12 + 2 * 524 + 518)) 0
+T 'значки: число больше 99 — как есть' ([BitConverter]::ToInt32($b, 12 + 2 * 524 + 520)) 150
+$l2 = New-Object 'System.Collections.Generic.List[System.Collections.Generic.KeyValuePair[string,int]]'
+for ($i = 0; $i -lt 40; $i++) { $l2.Add((New-Object $kvT "app$i.exe", 1)) }
+$b = [byte[]](ExSer $l2)
+T 'значки: больше 32 записей не бывает' ([BitConverter]::ToUInt32($b, 8)) 32
+T 'значки: пусто — ноль записей' ([BitConverter]::ToUInt32(([byte[]](ExSer $null)), 8)) 0
+$exEnt = $exT.GetMethod('BadgeEntries')
+function ExKeys($on, $d, $s) { (@($exEnt.Invoke($null, @($on, $d, $s))) | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ' ' }
+T 'значки: Discord' (ExKeys $true 3 0) 'discord.exe=3 discordptb.exe=3 discordcanary.exe=3 vesktop.exe=3 com.squirrel.discord.discord=3 com.squirrel.discordptb.discordptb=3 com.squirrel.discordcanary.discordcanary=3'
+T 'значки: Steam' (ExKeys $true 0 120) 'steam.exe=120 steamwebhelper.exe=120'
+T 'значки: выключены — пусто' (ExKeys $false 3 1) ''
+T 'значки: нечего показывать — пусто' (ExKeys $true 0 0) ''
+$exNs = $exT.GetMethod('NeedNativeStart')
+T 'Пуск: открыть не вышло — родной «Пуск»' ($exNs.Invoke($null, @(1, $false))) $true
+T 'Пуск: открылась — родного «Пуска» нет' ($exNs.Invoke($null, @(1, $true))) $false
+T 'Пуск: закрыли библиотеку — родного «Пуска» нет' ($exNs.Invoke($null, @(2, $false))) $false
+T 'Пуск: дребезг — родного «Пуска» нет' ($exNs.Invoke($null, @(0, $false))) $false
+$exBw = $exT.GetMethod('BridgeWanted')
+T 'Пуск: окно для мода — по умолчанию есть' ($exBw.Invoke($null, @('', $true))) $true
+T 'Пуск: настройка выключена — окна нет' ($exBw.Invoke($null, @('0', $true))) $false
+T 'Пуск: kapsula.txt не готова — окна нет' ($exBw.Invoke($null, @('1', $false))) $false
+$pub = $chT.GetMethod('Keys').Invoke($null, @($true))
+T 'core.txt: explorerStart опубликован' ($pub -contains 'explorerStart') $true
+T 'core.txt: explorerBadges опубликован' ($pub -contains 'explorerBadges') $true
+
+# --- запись сцен для README (Scenes.cs): имена сцен и выдуманный звук жидкого края
+$gsT = $asm.GetType('Kapsula.GifScenes')
+$gsName = $gsT.GetMethod('SceneName')
+T 'запись: без --scene — hero' ($gsName.Invoke($null, @([string]$null))) 'hero'
+T 'запись: library знакома' ($gsName.Invoke($null, @('library'))) 'library'
+T 'запись: pet знакома' ($gsName.Invoke($null, @('pet'))) 'pet'
+T 'запись: незнакомая сцена — null' ($null -eq $gsName.Invoke($null, @('nope'))) $true
+$gsBands = [double[]]::new(24)
+$gsOk = $true; $gsBass = 0.0; $gsTop = 0.0
+foreach ($t in 0.0, 0.13, 0.25, 0.5, 1.37, 2.0) {
+    $gsArgs = New-Object object[] 2; $gsArgs[0] = [double]$t; $gsArgs[1] = $gsBands; if (-not $gsT.GetMethod('Beat').Invoke($null, $gsArgs)) { $gsOk = $false }
+    foreach ($v in $gsBands) { if ($v -lt 0 -or $v -gt 1) { $gsOk = $false } }
+    if ($t -eq 0.0) { $gsBass = $gsBands[0] }
+    if ($t -eq 0.25) { $gsTop = $gsBands[0] }
+    $lv = $gsT.GetMethod('Level').Invoke($null, @([double]$t)); if ($lv -lt 0 -or $lv -gt 1) { $gsOk = $false }
+}
+T 'запись: выдуманный звук в пределах 0…1' $gsOk $true
+T 'запись: бас громче на ударе, чем между ударами' ($gsBass -gt $gsTop) $true
+
 "`nПройдено: $script:pass, не пройдено: $script:fail"
 # Код выхода — всегда явно: сборка релиза смотрит $LASTEXITCODE, а без exit он остаётся пустым и считается провалом
 if ($script:fail -gt 0) { exit 1 } else { exit 0 }

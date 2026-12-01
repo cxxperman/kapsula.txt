@@ -556,9 +556,11 @@ namespace Kapsula
     // ================================================================== Steam
     class SteamGame
     {
-        public string Id = "", Name = "";
+        public string Id = "", Name = "", InstallDir = "", Dir = "";   // папка в steamapps\common и полный путь к ней (Scan)
         public int State;                 // 4 — установлена полностью
         public bool Ready { get { return State == 4; } }
+        // Установлена целиком (флаг 4), даже если ждёт обновления (6) или оно уже идёт (518): запускать можно
+        public bool Installed { get { return (State & 4) != 0; } }
     }
 
     // Всё берётся из папки Steam и реестра на этом компьютере: без входа в аккаунт, без ключей и без сети.
@@ -614,13 +616,19 @@ namespace Kapsula
             return list;
         }
 
+        // Служебный пакет Steam, а не игра: общие библиотеки (Steamworks Common Redistributables), Proton и Steam Linux
+        // Runtime — их не запускают. SteamVR — настоящая программа, она остаётся
+        public static bool IsTool(string id, string name)
+        {
+            string low = (name ?? "").Trim().ToLowerInvariant();
+            return id == "228980" || low.StartsWith("steamworks") || low.StartsWith("proton") || low.StartsWith("steam linux runtime") || low.Contains("redistributable");
+        }
+
         // Одна игра из файла appmanifest_*.acf; null — если это не игра (служебные пакеты Steam)
         public static SteamGame ParseManifest(string acf)
         {
-            var g = new SteamGame { Id = Field(acf, "appid"), Name = Field(acf, "name") };
-            if (g.Id == "" || g.Name == "") return null;
-            string low = g.Name.ToLowerInvariant();
-            if (g.Id == "228980" || low.StartsWith("steamworks") || low.StartsWith("proton") || low.StartsWith("steam linux runtime") || low.Contains("redistributable")) return null;
+            var g = new SteamGame { Id = Field(acf, "appid"), Name = Field(acf, "name"), InstallDir = Field(acf, "installdir") };
+            if (g.Id == "" || g.Name == "" || IsTool(g.Id, g.Name)) return null;
             int.TryParse(Field(acf, "StateFlags"), out g.State);
             return g;
         }
@@ -650,6 +658,7 @@ namespace Kapsula
                         try
                         {
                             SteamGame g = ParseManifest(System.IO.File.ReadAllText(f));
+                            if (g != null && g.InstallDir.Length > 0) g.Dir = System.IO.Path.Combine(apps, "common", g.InstallDir);
                             if (g != null && !games.Exists(delegate(SteamGame x) { return x.Id == g.Id; })) games.Add(g);
                         }
                         catch { }
@@ -680,9 +689,93 @@ namespace Kapsula
             return null;
         }
 
+        // Откуда взять значок игры для библиотеки, лучшее первым: значок, который Steam кладёт для ярлыков
+        // (steam\games\<хеш>.ico — в нём есть и 256 точек), потом квадратная картинка 32×32 из appcache\librarycache
+        // (у новых версий Steam — <appid>\<хеш>.jpg, у старых — <appid>_icon.jpg). Хеш у обоих один. null — нет ни того ни другого
+        public static string IconPath(string appid)
+        {
+            try
+            {
+                string dir = Dir();
+                if (dir == null || !Regex.IsMatch(appid ?? "", "^\\d{1,10}$")) return null;
+                string cache = System.IO.Path.Combine(dir, @"appcache\librarycache");
+                string folder = System.IO.Path.Combine(cache, appid);
+                if (System.IO.Directory.Exists(folder))
+                    foreach (string f in System.IO.Directory.GetFiles(folder, "*.jpg"))
+                    {
+                        string hash = System.IO.Path.GetFileNameWithoutExtension(f);
+                        if (!Regex.IsMatch(hash, "^[0-9a-f]{40}$")) continue;
+                        string ico = System.IO.Path.Combine(dir, @"steam\games\" + hash + ".ico");
+                        return System.IO.File.Exists(ico) ? ico : f;
+                    }
+                string old = System.IO.Path.Combine(cache, appid + "_icon.jpg");
+                if (System.IO.File.Exists(old)) return old;
+            }
+            catch { }
+            return null;
+        }
+
+        public static string RunUri(string id) { return "steam://rungameid/" + id; }
+
         public static void Launch(string id)
         {
-            try { System.Diagnostics.Process.Start("steam://rungameid/" + id); } catch { }
+            try { System.Diagnostics.Process.Start(RunUri(id)); } catch { }
+        }
+    }
+
+    // ================================================================== Epic Games
+    class EpicGame { public string Name = "", Dir = "", Exe = "", Uri = "", AppName = ""; }
+
+    // Установленные игры Epic Games Launcher — по его файлам на диске (ProgramData\Epic\EpicGamesLauncher\Data\Manifests\*.item):
+    // без входа в аккаунт и без сети. Нет папки — нет и игр
+    static class Epic
+    {
+        // Адрес запуска через Epic Games Launcher: com.epicgames.launcher://apps/<пространство>%3A<товар>%3A<игра>?action=launch&silent=true
+        public static string LaunchUri(string ns, string item, string app)
+        {
+            return "com.epicgames.launcher://apps/" + Uri.EscapeDataString(ns ?? "") + "%3A" + Uri.EscapeDataString(item ?? "") + "%3A" + Uri.EscapeDataString(app ?? "") + "?action=launch&silent=true";
+        }
+
+        static string Str(Dictionary<string, object> d, string key) { object v; return d.TryGetValue(key, out v) && v is string ? (string)v : ""; }
+        static bool Flag(Dictionary<string, object> d, string key, bool def) { object v; return d.TryGetValue(key, out v) && v is bool ? (bool)v : def; }
+
+        // Одна игра из файла .item (JSON); null — не игра: дополнение, служебный пакет, незаконченная установка, нечего запускать
+        public static EpicGame ParseItem(string json)
+        {
+            Dictionary<string, object> d = null;
+            try { d = new System.Web.Script.Serialization.JavaScriptSerializer().DeserializeObject(json ?? "") as Dictionary<string, object>; } catch { }
+            if (d == null) return null;
+            string name = Str(d, "DisplayName"), dir = Str(d, "InstallLocation").Replace('/', '\\'), exe = Str(d, "LaunchExecutable").Replace('/', '\\');
+            string ns = Str(d, "CatalogNamespace"), item = Str(d, "CatalogItemId"), app = Str(d, "AppName");
+            if (name == "" || dir == "" || exe == "" || ns == "" || item == "" || app == "") return null;
+            if (Flag(d, "bIsIncompleteInstall", false) || !Flag(d, "bIsExecutable", true)) return null;
+            object cats;
+            if (d.TryGetValue("AppCategories", out cats) && cats is object[])
+                foreach (object c in (object[])cats) { string cs = c as string; if (cs == "addons" || cs == "hidden" || cs == "plugins") return null; }
+            string full;
+            try { full = System.IO.Path.Combine(dir, exe.TrimStart('\\')); } catch { return null; }
+            return new EpicGame { Name = name, Dir = dir, Exe = full, AppName = app, Uri = LaunchUri(ns, item, app) };
+        }
+
+        public static List<EpicGame> Scan()
+        {
+            var games = new List<EpicGame>();
+            try
+            {
+                string dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), @"Epic\EpicGamesLauncher\Data\Manifests");
+                if (!System.IO.Directory.Exists(dir)) return games;
+                foreach (string f in System.IO.Directory.GetFiles(dir, "*.item"))
+                {
+                    try
+                    {
+                        EpicGame g = ParseItem(System.IO.File.ReadAllText(f, Encoding.UTF8));
+                        if (g != null && System.IO.Directory.Exists(g.Dir) && !games.Exists(delegate(EpicGame x) { return x.AppName == g.AppName; })) games.Add(g);
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+            return games;
         }
     }
 }

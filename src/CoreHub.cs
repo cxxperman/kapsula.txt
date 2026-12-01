@@ -100,6 +100,10 @@ namespace Kapsula
             Add("Музыка", "musicEdge", "Край во время музыки", "Нижний край острова: ровный, пляшет от громкости или как эквалайзер — слева бас, справа высокие", Merged.Edge);
             Add("Музыка", "lyrics", "Тексты песен", "Загружаются с lrclib.net для играющего трека", delegate { return island.LyricsEnabled; });
 
+            // Связь с модами Windhawk в explorer (Explorer.cs): без мода настройки ничего не меняют
+            Add("Панель задач и «Пуск»", "explorerStart", "Клавиша Win открывает библиотеку", "Одиночное нажатие Win и кнопка «Пуск» открывают библиотеку программ. Нужен мод Windhawk «dev.txt: Win открывает библиотеку kapsula.txt»", delegate { return Store.Get("explorerStart") != "0"; });
+            Add("Панель задач и «Пуск»", "explorerBadges", "Значки непрочитанного на панели задач", "Точка или число на кнопках Discord и Steam. Нужен мод Windhawk «dev.txt: значки kapsula.txt на панели задач»", delegate { return Store.Get("explorerBadges") != "0"; });
+
             // Что остров делает, пока впереди игра или видео на весь экран, — на странице «Игры» в core.txt.
             // Меняются так же, как в окне настроек: island.SetFlag(ключ, значение)
             Add("Игры", "showInGames", "Показывать остров в играх", "Остров остаётся на месте поверх игр и видео на весь экран, а не прячется за край", delegate { return Store.Get("showInGames") == "1"; });
@@ -146,7 +150,7 @@ namespace Kapsula
             Describe();
             link = new HubLink("kapsula", "kapsula.txt", Updater.CurrentText, TestPort > 0 ? TestPort : HubLink.DefaultPort);
             link.Topics = new string[] { "hub.theme", DockSettings };
-            link.Commands = new string[] { "settings.set", "show", Family.NotifyCommand, "media.toggle", "media.prev", "media.next", "media.seek", MenuRun };
+            link.Commands = new string[] { "settings.set", "show", Family.NotifyCommand, "media.toggle", "media.prev", "media.next", "media.seek", MenuRun, LibraryToggle };
             link.OnCommand = Command;
             // Связь пропала — полосы dock.txt для нас больше нет: остров возвращается к своей высоте. Назначается до Family:
             // она оборачивает этот обработчик своим
@@ -310,6 +314,18 @@ namespace Kapsula
                 if (!SeekArg(v, out sec)) throw new Exception("bad position");
                 if (!island.HubSeek(sec)) throw new Exception("unsupported");
                 return null;
+            }
+            if (name == LibraryToggle)
+            {
+                // Библиотека программ (Library.cs): { query?: строка }. Закрыта — открывается (с запросом в строке поиска),
+                // открыта — закрывается. Ответ — { open }: открыта ли она после команды. Так её открывает dock.txt по клавише Win
+                object q;
+                args.TryGetValue("query", out q);
+                string query;
+                if (!Lib.QueryArg(q, out query)) throw new Exception("bad query");
+                bool open = false;
+                island.Dispatcher.Invoke(new Action(delegate { open = island.ToggleLibrary(query); }));
+                return HubLink.Msg("open", open);
             }
             if (name == MenuRun)
             {
@@ -588,22 +604,43 @@ namespace Kapsula
         }
 
         // ------------------------------------------------------------------ верхняя полоса dock.txt
-        // dock.txt рисует по верху экрана полосу высотой 26 точек с вырезом под остров посередине (PROTOCOL.md, «Меню
-        // приложения в верхней полосе»). Kapsula узнаёт из dock.settings, включена ли полоса, и тогда в покое стоит ровно
-        // её высоты; ширину выреза dock.txt берёт из kapsula.island, а меню острова в полосе — из kapsula.menu.
+        // dock.txt рисует по верху экрана сплошную полосу высотой 32 точки во всю ширину (PROTOCOL.md, «Меню приложения
+        // в верхней полосе»); остров рисуется поверх неё. Kapsula узнаёт из dock.settings, включена ли полоса, и тогда в покое
+        // стоит ровно её высоты и читается её частью, а раскрываясь — выходит из неё прямыми боками, без ушей. Меню острова в полосе
+        // dock.txt берёт из kapsula.menu, ширину и раскрытие острова — из kapsula.island.
 
         public const string DockSettings = "dock.settings", IslandTopic = "kapsula.island", MenuTopic = "kapsula.menu", MenuRun = "menu.run";
-        public const double BarH = 26;     // высота полосы dock.txt в точках WPF
+        public const string LibraryToggle = "library.toggle";   // библиотека программ: открыть или закрыть (Command)
+        public const double BarH = 32;     // высота полосы dock.txt в точках WPF
         public const int MaxMenu = 8;      // пунктов в меню полосы — не больше восьми
         static volatile bool dockBar;      // у dock.txt включена верхняя полоса (последнее dock.settings от dock)
 
         // dock.txt на связи и у него включена верхняя полоса
         public static bool DockBar { get { return link != null && link.Online && dockBar; } }
 
-        // Включена ли верхняя полоса в dock.settings: { groups: [ { items: [ { key: "topBar", value: true } ] } ] }.
-        // null, чужой вид или нет такого пункта — нет
+        // Включена ли верхняя полоса в dock.settings: { groups: [ { items: [ { key: "view", value: "topbar" } ] } ] }.
+        // Вид дока — выбор view: "topbar" (полоса сверху), "panel" (панель снизу) или "dock"; полоса — только у "topbar".
+        // Старый dock.txt без выбора view присылает переключатель topBar — тогда решает он.
+        // Полоса с автоскрытием (topBarAutoHide) прячется и места не занимает — для острова её нет.
+        // null, чужой вид или нет ни view, ни topBar — нет; нет пункта topBarAutoHide — как выключенное
         public static bool TopBarOn(object data)
         {
+            object view;
+            bool bar = DockItem(data, "view", out view) ? view as string == "topbar" : DockFlag(data, "topBar");
+            return bar && !DockFlag(data, "topBarAutoHide");
+        }
+
+        // Значение переключателя key в dock.settings; null, чужой вид или нет такого пункта — false
+        static bool DockFlag(object data, string key)
+        {
+            object v;
+            return DockItem(data, key, out v) && v is bool && (bool)v;
+        }
+
+        // Значение пункта key в dock.settings — любого вида: переключатель, выбор. false — такого пункта нет
+        static bool DockItem(object data, string key, out object value)
+        {
+            value = null;
             var d = data as Dictionary<string, object>;
             object groups;
             if (d == null || !d.TryGetValue("groups", out groups) || !(groups is System.Collections.IEnumerable) || groups is string) return false;
@@ -616,21 +653,23 @@ namespace Kapsula
                 {
                     var id = i as Dictionary<string, object>;
                     object k, v;
-                    if (id == null || !id.TryGetValue("key", out k) || k as string != "topBar") continue;
-                    return id.TryGetValue("value", out v) && v is bool && (bool)v;
+                    if (id == null || !id.TryGetValue("key", out k) || k as string != key) continue;
+                    id.TryGetValue("value", out v);
+                    value = v;
+                    return true;
                 }
             }
             return false;
         }
 
-        // Стоит ли остров в вырезе полосы: полоса включена, dock.txt на связи, а остров пристёгнут к верху главного монитора
+        // Стоит ли остров в полосе: полоса включена, dock.txt на связи, а остров пристёгнут к верху главного монитора
         // (полоса только там; отцепленный висит где угодно)
         public static bool BarFits(bool topBar, bool dockOnline, bool atPrimaryTop)
         {
             return topBar && dockOnline && atPrimaryTop;
         }
 
-        // Высота капсулы в покое в точках острова (до его масштаба scale): в вырезе полосы — ровно её высота на экране,
+        // Высота капсулы в покое в точках острова (до его масштаба scale): в полосе — ровно её высота на экране,
         // иначе своя из настроек
         public static double RestHeight(bool inBar, double own, double scale)
         {
@@ -638,8 +677,16 @@ namespace Kapsula
             return BarH / (scale > 0 ? scale : 1);
         }
 
-        // kapsula.island: { width, expanded }. width — ширина острова в покое на экране, в точках WPF (с ушами и масштабом
-        // острова, округлённая вверх); expanded — раскрыт ли он сейчас (мини-плеер, панель, карточка, строка ввода)
+        // Видимая ширина острова в покое в точках острова (до масштаба): ширина капсулы compact и, без полосы, по уху ear
+        // с каждой стороны. В полосе ушей нет совсем — только сама капсула
+        public static double RestWidth(double compact, bool inBar, double ear)
+        {
+            return inBar ? compact : compact + 2 * ear;
+        }
+
+        // kapsula.island: { width, expanded }. width — видимая ширина острова в покое на экране, в точках WPF (RestWidth,
+        // умноженная на масштаб острова и округлённая вверх); expanded — раскрыт ли он сейчас (мини-плеер, панель,
+        // карточка, строка ввода)
         public static Dictionary<string, object> IslandState(double restWidth, double scale, bool expanded)
         {
             return HubLink.Msg("width", (int)Math.Ceiling(restWidth * (scale > 0 ? scale : 1) - 0.001), "expanded", expanded);
@@ -997,7 +1044,7 @@ namespace Kapsula
             if (tray == null) return;
             int left = CoreHub.TrayWaitLeft(trayWaitUntil, Environment.TickCount);
             if (left <= 0) trayWaitUntil = 0;
-            bool show = CoreHub.OwnTrayShown(trayGone, CoreHub.HideOwnTray, left);
+            bool show = CoreHub.OwnTrayShown(trayGone, CoreHub.HideOwnTray, left) && !GifRec;   // запись сцены (Scenes.cs) значка у часов не показывает
             if (tray.Visible != show) tray.Visible = show;
         }
 
@@ -1168,14 +1215,19 @@ namespace Kapsula
         // вырос или сбросился счётчик), а раз в пару секунд всё сверяется заново вместе с настройками: так ловятся и
         // переключатели «Показывать…», и события календаря, которые просто кончаются со временем.
 
-        // Верхняя полоса dock.txt: остров в её вырезе (CoreHub.BarFits) в покое ровно её высоты и не прячется автоскрытием
+        // Верхняя полоса dock.txt: остров в полосе (CoreHub.BarFits) в покое ровно её высоты, без ушей, и не прячется
+        // автоскрытием; раскрытый выходит из неё прямыми боками, тоже без ушей (ApplyFrame)
         bool barFit;
         bool onPrimary = true;   // остров на главном мониторе (PlaceWindow)
+        // Проверочный режим для снимков: тестовая копия считает полосу включённой без dock.txt и хаба и рисует её серой
+        // полупрозрачной полосой под островом (testBar)
+        static readonly bool TestDockBar = Environment.GetEnvironmentVariable("KAPSULA_TEST_DOCKBAR") == "1";
+        System.Windows.Shapes.Rectangle testBar;   // полоса dock.txt на проверочных снимках (KAPSULA_TEST_DOCKBAR)
 
         // Полоса появилась или пропала, остров отцепили или перенесли — высота в покое пересчитывается. В потоке окна
         public void UpdateBar()
         {
-            bool fit = CoreHub.BarFits(CoreHub.DockBar, CoreHub.Online, !detached && onPrimary);
+            bool fit = CoreHub.BarFits(CoreHub.DockBar || TestDockBar, CoreHub.Online || TestDockBar, !detached && onPrimary);
             if (fit == barFit) return;
             barFit = fit;
             if (compactHost == null) return;   // окно ещё строится — высоту возьмёт из RestH
@@ -1184,12 +1236,12 @@ namespace Kapsula
             RenderCompact();
         }
 
-        // kapsula.island: ширина острова в покое и раскрыт ли он — по ней dock.txt режет вырез в полосе.
+        // kapsula.island: видимая ширина острова в покое и раскрыт ли он. В полосе ушей в покое нет — ширина без них.
         // Зовётся из SetTargets и раз в пару секунд; уходит, только если что-то поменялось
         void HubShareIsland()
         {
             if (!CoreHub.On) return;
-            CoreHub.Share(CoreHub.IslandTopic, CoreHub.IslandState(CompactWidth() + 2 * Ear, Scale, state != 0));
+            CoreHub.Share(CoreHub.IslandTopic, CoreHub.IslandState(CoreHub.RestWidth(CompactWidth(), barFit, Ear), Scale, state != 0));
         }
 
         public void HubShareAll()
@@ -1301,6 +1353,7 @@ namespace Kapsula
 
         void HubShareUnread()
         {
+            try { ExplorerBadges(); } catch (Exception ex) { Store.LogError("значки для explorer", ex); }   // и на панель задач (Explorer.cs)
             if (!CoreHub.On) return;
             CoreHub.Share("kapsula.unread", CoreHub.UnreadState(CoreHub.ShareUnreadOn, Store.Get("unread") != "0", unreadDiscord, unreadSteam));
         }

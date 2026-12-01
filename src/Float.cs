@@ -21,6 +21,7 @@ namespace Kapsula
         readonly Spring sLift = new Spring(0, 240, 31);     // насколько приподнять, чтобы раскрытая панель влезла по высоте
         readonly Spring sNudge = new Spring(0, 240, 31);    // насколько сдвинуть вбок — по ширине
         readonly Spring sFade = new Spring(1, 300, 35);     // отцепленный остров прячется, растворяясь
+        readonly Spring sBar = new Spring(0, 320, 36);      // 1 — остров в верхней полосе dock.txt: ушей нет совсем
         bool dragArm, dragging;
         Point dragStart; double dragL, dragT;
         bool glideOn; double glFromL, glFromT, glToL, glToT; int glAt;
@@ -69,6 +70,7 @@ namespace Kapsula
         {
             bool moving = se.Step(dt);
             moving |= sFade.Step(dt);
+            moving |= sBar.Step(dt);
             bool shift = sLift.Step(dt);
             shift |= sNudge.Step(dt);
             if (glideOn)
@@ -105,7 +107,7 @@ namespace Kapsula
         {
             root.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e)
             {
-                if (e.Handled || !AllowDetach || Mouse.Captured != null || state == 4 || EditingBoard() != null || ForceOpen != -1) return;
+                if (e.Handled || !AllowDetach || Mouse.Captured != null || state == 4 || state == 5 || EditingBoard() != null || ForceOpen != -1) return;
                 Native.POINT pt;
                 if (!Native.GetCursorPos(out pt)) return;
                 dragArm = true; dragging = false;

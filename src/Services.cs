@@ -1145,6 +1145,23 @@ namespace Kapsula
             catch { return null; }
         }
 
+        // Цель ярлыка, её аргументы и откуда он берёт значок (IconLocation, «путь,номер»; пусто — значок цели)
+        public static bool LnkDetails(string lnk, out string target, out string args, out string icon)
+        {
+            target = ""; args = ""; icon = "";
+            try
+            {
+                if (wsh == null) wsh = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
+                object sc = wsh.GetType().InvokeMember("CreateShortcut", System.Reflection.BindingFlags.InvokeMethod, null, wsh, new object[] { lnk });
+                Type t = sc.GetType();
+                target = t.InvokeMember("TargetPath", System.Reflection.BindingFlags.GetProperty, null, sc, null) as string ?? "";
+                args = t.InvokeMember("Arguments", System.Reflection.BindingFlags.GetProperty, null, sc, null) as string ?? "";
+                icon = t.InvokeMember("IconLocation", System.Reflection.BindingFlags.GetProperty, null, sc, null) as string ?? "";
+                return true;
+            }
+            catch { return false; }
+        }
+
         public static ImageSource IconFor(string path)
         {
             ImageSource hit;
@@ -1189,22 +1206,31 @@ namespace Kapsula
             string key = "app:" + aumid;
             ImageSource hit;
             if (cache.TryGetValue(key, out hit)) return hit;
-            ImageSource res = null;
+            ImageSource res = ShellImage(@"shell:AppsFolder\" + aumid, 64);
+            cache[key] = res;
+            return res;
+        }
+
+        // Значок любого объекта оболочки — файла, ярлыка или shell:AppsFolder\<id> — около px точек, с прозрачностью.
+        // Без кэша (его держит тот, кто зовёт); готовый снимок заморожен, поэтому годится и из фонового потока. null — не вышло
+        public static BitmapSource ShellImage(string parsingName, int px)
+        {
+            if (string.IsNullOrEmpty(parsingName)) return null;
+            BitmapSource res = null;
             try
             {
                 Guid iid = typeof(IShellItemImageFactory).GUID;
                 IShellItemImageFactory f;
-                SHCreateItemFromParsingName(@"shell:AppsFolder\" + aumid, IntPtr.Zero, ref iid, out f);
+                SHCreateItemFromParsingName(parsingName, IntPtr.Zero, ref iid, out f);
                 IntPtr hb;
-                // 0x1 — только значок (не миниатюра); 0x4 — подогнать размер
-                if (f != null && f.GetImage(new NativeSize { cx = 64, cy = 64 }, 0x1 | 0x4, out hb) == 0 && hb != IntPtr.Zero)
+                // 0x1 — можно крупнее; 0x4 — только значок (не миниатюра)
+                if (f != null && f.GetImage(new NativeSize { cx = px, cy = px }, 0x1 | 0x4, out hb) == 0 && hb != IntPtr.Zero)
                 {
                     try { res = FromDib(hb); }
                     finally { DeleteObject(hb); }
                 }
             }
             catch { res = null; }
-            cache[key] = res;
             return res;
         }
 
@@ -1214,7 +1240,7 @@ namespace Kapsula
 
         // HBITMAP из оболочки — DIB с прозрачностью (premultiplied BGRA). Обычное преобразование WPF теряет прозрачность,
         // и значок получался на чёрном квадрате, поэтому копируем пиксели сами.
-        static ImageSource FromDib(IntPtr hb)
+        static BitmapSource FromDib(IntPtr hb)
         {
             BITMAP bm;
             if (GetObject(hb, System.Runtime.InteropServices.Marshal.SizeOf(typeof(BITMAP)), out bm) == 0 || bm.bmBits == IntPtr.Zero || bm.bmBitsPixel != 32) return null;
