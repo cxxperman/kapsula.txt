@@ -273,7 +273,7 @@ namespace Kapsula
                 case "hoverMini": HoverMini = v; break;
                 case "liquid": LiquidOn = v; Wake(); break;
                 case "seconds": ShowSeconds = v; RenderCompact(); SetTargets(); break;
-                case "showInCapture": ShowInCapture = v; ApplyCapture(); break;
+                case "showInCapture": ShowInCapture = v; ApplyCapture(); Wake(); break;   // Wake: стекло на открытой панели гаснет или возвращается сразу
                 case "autoHide": AutoHide = v; revealUntil = Environment.TickCount + 2500; SetTargets(); break;
                 case "layout": ShowLayout = v; break;
                 case "eyes": ShowEyes = v; RenderCompact(); break;
@@ -9406,6 +9406,14 @@ namespace Kapsula
         bool glassFailed, glassHide;
         const double GlassPad = 24;
 
+        // Стекло прячет остров от снимков экрана, пока открыта панель. Если остров велено показывать на снимках,
+        // стекло не включается: иначе запись экрана (например, оверлей NVIDIA) останавливалась бы на каждое открытие панели.
+        bool GlassActive { get { return GlassWorks(GlassOn, glassFailed, gameLite, ShowInCapture, Capturable); } }
+        public static bool GlassWorks(bool glassOn, bool failed, bool gameLite, bool showInCapture, bool capturable)
+        {
+            return glassOn && !failed && !gameLite && (!showInCapture || capturable);
+        }
+
         public void SetGlass(bool on)
         {
             GlassOn = on;
@@ -9538,7 +9546,7 @@ namespace Kapsula
             // «Матовое стекло»: раскрытая панель и строка команд становятся полупрозрачными, а фон за ними размывается.
             // Капсула, карточки и библиотека программ остаются плотными чёрными: библиотека «вытекает» из острова, и сквозь
             // неё не должен читаться текст окна под ней.
-            double glassAmt = GlassOn && !glassFailed && !gameLite ? Clamp01(Math.Max(so[2].X, so[4].X)) : 0;
+            double glassAmt = GlassActive ? Clamp01(Math.Max(so[2].X, so[4].X)) : 0;
             shape.Opacity = IslandOpacity * (1 - 0.26 * glassAmt);   // стекло тёмное: фон просвечивает на четверть, текст остаётся читаемым
             if (glassAmt > 0.03)
             {
