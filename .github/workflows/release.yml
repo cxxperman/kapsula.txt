@@ -38,3 +38,12 @@ jobs:
           $hash = (Get-FileHash Kapsula.exe -Algorithm SHA256).Hash.ToLower()
           Set-Content Kapsula.exe.sha256 $hash -Encoding ascii -NoNewline
           gh release create "${{ github.ref_name }}" Kapsula.exe Kapsula.exe.sha256 --title "Kapsula ${{ github.ref_name }}" --generate-notes --prerelease
+
+  # Выпуск создаёт робот GitHub, а его события другие workflow не запускают,
+  # поэтому пост в Telegram-канале обновляется отсюда.
+  telegram:
+    needs: release
+    uses: cxxperman/kit.txt/.github/workflows/telegram.yml@main
+    with:
+      app: kapsula
+    secrets: inherit
