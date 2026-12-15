@@ -93,7 +93,9 @@ namespace Kapsula
             {
                 // прошедшие события и события на весь день сюда не попадают — поэтому «впереди пусто», а не «в календаре пусто»
                 hbCalTitle.Text = "Событий нет";
-                hbCalSub.Text = Calendar.Failed ? "календарь Windows не открылся" : "впереди в календаре Windows пусто";
+                // есть календарь по ссылке — события не только из календаря Windows
+                bool feed = Calendar.FeedSet;
+                hbCalSub.Text = Calendar.Failed ? (feed ? "календарь не загрузился" : "календарь Windows не открылся") : feed ? "впереди в календаре пусто" : "впереди в календаре Windows пусто";
                 if (hbCalCard != null) hbCalCard.ToolTip = hbCalTitle.Text + "\n" + hbCalSub.Text;
                 return;
             }

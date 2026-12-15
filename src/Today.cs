@@ -28,10 +28,16 @@ namespace Kapsula
         // «Когда-нибудь»: задача без дня — хранится с датой 31.12.9999 (прежние версии Kapsula её просто не покажут)
         public static readonly DateTime Someday = new DateTime(9999, 12, 31);
 
-        public static List<DayTask> Load()
+        public static List<DayTask> Load() { return FromStore(Store.Get("tasks"), DateTime.Today); }
+
+        public static void Save(List<DayTask> list) { Store.Set("tasks", ToStore(list, DateTime.Today)); }
+
+        // Задачи из значения ключа «tasks»: задачи через «¦», поля через «~» — id, сделана (1/0), день (yyyyMMdd), время (HHmm
+        // или пусто), текст, повтор, заметка. Без настроек и без часов — tests.ps1 проверяет на строке
+        public static List<DayTask> FromStore(string stored, DateTime today)
         {
             var list = new List<DayTask>();
-            foreach (string item in Store.Get("tasks").Split(new char[] { '¦' }, StringSplitOptions.RemoveEmptyEntries))
+            foreach (string item in (stored ?? "").Split(new char[] { '¦' }, StringSplitOptions.RemoveEmptyEntries))
             {
                 string[] p = item.Split('~');
                 if (p.Length < 5) continue;
@@ -42,25 +48,27 @@ namespace Kapsula
                 if (p[3].Length == 4 && TimeSpan.TryParseExact(p[3], "hhmm", Inv, out ts)) t.Time = ts;
                 // повторяющуюся не отметили в её день — пропущенный раз не в счёт, она переезжает на ближайший:
                 // иначе застряла бы в прошлом и больше не напоминала и не отсчитывалась в капсуле
-                if (t.Repeat.Length > 0 && !t.Done && t.Day < DateTime.Today) t.Day = NextDay(t.Repeat, DateTime.Today);
+                if (t.Repeat.Length > 0 && !t.Done && t.Day < today) t.Day = NextDay(t.Repeat, today);
                 list.Add(t);
             }
             return list;
         }
 
-        public static void Save(List<DayTask> list)
+        // Значение ключа «tasks» для этих задач (обратное FromStore). «~» и «¦» в тексте и заметке — «-» и «|»,
+        // переводы строк заметки — «¶»
+        public static string ToStore(List<DayTask> list, DateTime today)
         {
             // храним задачи за последние две недели, все будущие и все повторяющиеся (шестое поле — повтор;
             // прежние версии Kapsula его просто не читают)
             var parts = new List<string>();
             foreach (DayTask t in list)
             {
-                if (t.Day < DateTime.Today.AddDays(-14) && t.Repeat.Length == 0) continue;
+                if (t.Day < today.AddDays(-14) && t.Repeat.Length == 0) continue;
                 parts.Add(t.Id + "~" + (t.Done ? "1" : "0") + "~" + t.Day.ToString("yyyyMMdd", Inv) + "~" + (t.Time.HasValue ? new DateTime(t.Time.Value.Ticks).ToString("HHmm", Inv) : "") + "~" + t.Text.Replace("~", "-").Replace("¦", "|")
                     + (t.Repeat.Length > 0 || t.Note.Length > 0 ? "~" + t.Repeat : "")
                     + (t.Note.Length > 0 ? "~" + t.Note.Replace("~", "-").Replace("¦", "|").Replace("\r", "").Replace("\n", "¶") : ""));   // седьмое поле — заметка
             }
-            Store.Set("tasks", string.Join("¦", parts.ToArray()));
+            return string.Join("¦", parts.ToArray());
         }
 
         // Запятая перед днём или временем — тоже граница задач: «в 14:00 созвон, в пятницу отчёт», «в чт в 19 кино, в сб спортзал».
@@ -550,7 +558,7 @@ namespace Kapsula
             FrameworkElement show = todayWeek ? weekView : todayBoardRoot, hide = todayWeek ? todayBoardRoot : weekView;
             hide.Visibility = Visibility.Collapsed;
             show.Visibility = Visibility.Visible;
-            if (!animate || ReducedMotion) return;
+            if (!animate || Still) return;
             var tt = new TranslateTransform(0, 8);
             show.RenderTransform = tt;
             var ease = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut };
@@ -1313,14 +1321,17 @@ namespace Kapsula
                 foreach (string k in tasksRung) if (k.Contains("@" + now.ToString("yyyyMMdd"))) keep.Add(k);   // помним только сегодняшние
                 Store.Set("tasksRung", string.Join(",", keep.ToArray()));
                 string id = t.Id;
-                System.Media.SystemSounds.Exclamation.Play();
-                cardCarryNext = "bell";   // как напоминание: зверёк приносит колокольчик и звонит в него
                 // сама задача — заголовком карточки, под ней время и первая строка заметки целиком (обрезает, если нужно,
                 // уже сама подпись карточки — своим «…» в конце, а не кодом посреди слова)
                 string noteLine = t.Note.Length > 0 ? t.Note.Replace("\r", "").Split('\n')[0].Trim() : "";
                 bool stepDone; string stepText;
                 if (Tasks.StepLine(noteLine, out stepDone, out stepText)) noteLine = stepText;   // «- взять паспорт» — без чёрточки
-                ShowCardEx(null, ((char)0xE73E).ToString(), t.Text, "Задача · " + new DateTime(t.Time.Value.Ticks).ToString("H:mm") + (noteLine.Length > 0 ? " · " + noteLine : ""), delegate { SetState(2); ShowPage(PToday); }, "Готово", delegate { TaskToggle(id); }, true);
+                string sub = "Задача · " + new DateTime(t.Time.Value.Ticks).ToString("H:mm") + (noteLine.Length > 0 ? " · " + noteLine : "");
+                // «Не беспокоить»: задача уже отмечена прозвеневшей — тихо в историю, без карточки и звука
+                if (CoreHub.RemindRoute("task", QuietNow) == "history") { Quiet("Задачи", t.Text, sub); return; }
+                PlayCue();
+                cardCarryNext = "bell";   // как напоминание: зверёк приносит колокольчик и звонит в него
+                ShowCardEx(null, ((char)0xE73E).ToString(), t.Text, sub, delegate { SetState(2); ShowPage(PToday); }, "Готово", delegate { TaskToggle(id); }, true);
                 if (t.Note.Length > 0) CardTip(t.Text + "\n" + t.Note);   // вся заметка, все её строки — в подсказке карточки
                 cardPage = PToday;
                 cardUntil = Environment.TickCount + 60000;   // ждёт ответа, а не исчезает через пару секунд

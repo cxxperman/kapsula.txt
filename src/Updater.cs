@@ -22,7 +22,8 @@ namespace Kapsula
 
         public static Version Current { get { return System.Reflection.Assembly.GetExecutingAssembly().GetName().Version; } }
         public static string CurrentText { get { Version v = Current; return v.Major + "." + v.Minor + "." + v.Build; } }
-        public static bool Configured { get { return Repo != "" || FeedOverride != null; } }
+        // IsNullOrEmpty, а не Repo != "": сравнение постоянной сборщик считает заранее и ругается на недостижимую вторую половину
+        public static bool Configured { get { return !string.IsNullOrEmpty(Repo) || FeedOverride != null; } }
         public static bool Enabled { get { return Configured && Store.Get("autoUpdate") != "0"; } }
 
         // Ключ --noapi: для проверки запасного пути, как будто GitHub не отдал список релизов.
@@ -118,6 +119,10 @@ namespace Kapsula
                             if (fails <= 5) wait = 2 * 60 * 1000;
                             SetStatus("Не удалось проверить в ", FailText(ex));
                             if (byHand) Say("Не удалось проверить обновления");
+                            // ответ с ошибкой (403 — лимит GitHub, 5xx) держит одно из двух соединений к адресу до сборки
+                            // мусора, и следующие запросы ждали бы его — закрываем, когда FailText уже прочитал код ответа
+                            var we = ex as System.Net.WebException;
+                            if (we != null && we.Response != null) try { we.Response.Close(); } catch { }
                         }
                         checking = false;
                     }
@@ -140,6 +145,48 @@ namespace Kapsula
             });
             t.IsBackground = true;
             t.Start();
+        }
+
+        // ---- «Что нового»: при первом запуске новой версии — один раз — карточка с двумя-тремя пунктами (IslandWindow.StartNews).
+        // Пункты свои на каждый выпуск: короткие (строка карточки — до 46 знаков, проверяет tests.ps1) и только о том, что
+        // в программе уже есть. У версии без пунктов — просто «kapsula.txt обновлена до …». Список встроен: без сети всё то же.
+        // Подняли номер в version.txt — допишите сюда пункты этой версии, свежие — первыми (tests.ps1 не пропустит выпуск без них)
+        static readonly string[][] NewsList =
+        {
+            new[] { "0.9.8", "Библиотека программ с поиском при наборе", "Открывается словом «программы» в строке команд", "Остров встаёт вровень с полосой dock.txt" },
+        };
+
+        // Пункты для версии вида «0.9.8»; для версии без пунктов — null
+        public static string[] News(string version)
+        {
+            foreach (string[] n in NewsList)
+            {
+                if (n[0] != version) continue;
+                var r = new string[n.Length - 1];
+                Array.Copy(n, 1, r, 0, r.Length);
+                return r;
+            }
+            return null;
+        }
+
+        // Версия с самыми свежими пунктами — для проверочного показа (ключ --newstest)
+        public static string LatestNews { get { return NewsList.Length > 0 ? NewsList[0][0] : null; } }
+
+        // Текст карточки: по пункту на строку
+        public static string NewsText(string[] news)
+        {
+            if (news == null || news.Length == 0) return "";
+            return "• " + string.Join("\n• ", news);
+        }
+
+        // Показать ли «Что нового»: эта версия новее последней увиденной (seenVersion). Обновление мог поставить и core.txt —
+        // без ключа --updated, поэтому сверяются версии. Первый запуск на компьютере — не обновление. Увиденной нет, а настройки
+        // есть — обновились с версии, которая её ещё не запоминала
+        public static bool NewsDue(string seen, string current, bool fresh)
+        {
+            Version c, s;
+            if (fresh || !TryParseVersion(current, out c)) return false;
+            return !TryParseVersion(seen, out s) || c > s;
         }
 
         // «v0.2.1», «0.2.1-alpha», «0.2» → версия. Всё после дефиса отбрасывается.
@@ -214,21 +261,35 @@ namespace Kapsula
             return true;
         }
 
+        // Откуда можно качать файл обновления: только релизы своего репозитория по https (с --updatefeed — только этот
+        // компьютер). Сверяется адрес в том виде, в каком его запросит загрузка: «..» и «\» Uri уже разобрал. По началу
+        // строки «…/releases/download/../../чужой/…» прошёл бы и привёл в другой репозиторий. «%2e%2e» сервер может
+        // прочитать как «..» — такой адрес тоже не годится
         static bool AllowedUrl(string url)
         {
-            if (url == null) return false;
-            if (FeedOverride != null) return url.StartsWith("http://127.0.0.1:");
-            return url.StartsWith("https://github.com/" + Repo + "/releases/download/");
+            Uri u;
+            if (url == null || !Uri.TryCreate(url, UriKind.Absolute, out u)) return false;
+            if (Uri.UnescapeDataString(u.AbsolutePath).Contains("..")) return false;
+            if (FeedOverride != null) return url.StartsWith("http://127.0.0.1:", StringComparison.Ordinal) && u.Host == "127.0.0.1";
+            return u.AbsoluteUri.StartsWith("https://github.com/" + Repo + "/releases/download/", StringComparison.Ordinal);
         }
 
+        // С ограничением времени, как загрузка погоды (Services.cs): у WebClient его нет, и подвисшее соединение держало бы
+        // «Проверяю…» в настройках до 100 секунд на ответ и до 5 минут на чтение. 15 секунд — на ответ, 30 — на каждое
+        // чтение (не на весь файл: медленная сеть файл всё равно докачает)
         static byte[] Get(string url)
         {
             System.Net.ServicePointManager.SecurityProtocol = (System.Net.SecurityProtocolType)3072;
-            using (var wc = new System.Net.WebClient())
+            var rq = (System.Net.HttpWebRequest)System.Net.WebRequest.Create(url);
+            rq.UserAgent = "Kapsula-Updater";
+            rq.Accept = url.Contains("api.github.com") ? "application/vnd.github+json" : "*/*";
+            rq.Timeout = 15000; rq.ReadWriteTimeout = 30000;
+            using (var r = rq.GetResponse())
+            using (var s = r.GetResponseStream())
+            using (var ms = new System.IO.MemoryStream())
             {
-                wc.Headers["User-Agent"] = "Kapsula-Updater";
-                wc.Headers["Accept"] = url.Contains("api.github.com") ? "application/vnd.github+json" : "*/*";
-                return wc.DownloadData(url);
+                s.CopyTo(ms);
+                return ms.ToArray();
             }
         }
 
@@ -250,11 +311,12 @@ namespace Kapsula
                 string json = System.Text.Encoding.UTF8.GetString(Get(feed));
                 if (!PickRelease(json, out v, out url, out sha, out shaUrl)) return false;
             }
-            catch (System.Net.WebException)
+            catch (System.Net.WebException we)
             {
                 // GitHub ограничивает число запросов списка релизов с одного адреса (общий Wi-Fi, VPN, мобильная сеть),
                 // а где-то этот адрес недоступен вовсе. Тогда узнаём версию по файлу version.txt в репозитории.
-                if (FeedOverride != null) throw;
+                if (FeedOverride != null) throw;   // ответ закроет Start, когда прочитает его код
+                if (we.Response != null) try { we.Response.Close(); } catch { }   // ответ с ошибкой (403 — лимит) держит одно из двух соединений к адресу до сборки мусора
                 if (!FindDirect(out v, out url, out shaUrl)) return false;
                 sha = null;
             }

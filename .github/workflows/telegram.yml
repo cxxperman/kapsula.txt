@@ -3,6 +3,9 @@ on:
   release:
     types: [published, edited]
   workflow_dispatch:
+# Workflow из kit.txt только читает выпуск и пишет в Telegram — права на запись в репозиторий ему не нужны
+permissions:
+  contents: read
 jobs:
   post:
     uses: cxxperman/kit.txt/.github/workflows/telegram.yml@main

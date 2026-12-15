@@ -30,11 +30,37 @@ namespace Kapsula
         public bool ReducedMotion { get { return MotionStyle == 5; } }
         public bool RimOn = true, ShadowOn, CascadeOn = true, RideOn = true;
 
-        void LoadMotion()
+        // В Windows выключены «Эффекты анимации». Следим на ходу (AnimationMessage): переключили — остров сразу ведёт себя иначе
+        bool winStill = !Native.WindowsAnimations();
+
+        // Переходы интерфейса поменьше: «Меньше движения» (свой выбор или общий из core.txt) или выключенные анимации Windows.
+        // Тогда страницы, строки, карточки и обложки — сразу или коротким проявлением, без сдвигов, покачиваний и бегущих строк.
+        // Характер (пружины формы) и зверёк смотрят только на выбор (ReducedMotion): без своего выбора при выключенных
+        // анимациях Windows он и так «Меньше движения» (OwnMotion), а свой выбор — «Пружина», «Желе» — остаётся в силе
+        public bool Still { get { return ReducedMotion || winStill; } }
+
+        // Свой «Характер анимаций»: сохранённый выбор, а без него — «Пружина» или, если в Windows выключены анимации,
+        // «Меньше движения»
+        public static int OwnMotion(string saved, bool winAnimations)
         {
             int m;
-            if (!int.TryParse(Store.Get("motion"), out m) || m < 0 || m >= MotionNames.Length)
-                m = SystemParameters.ClientAreaAnimation ? 0 : 5;   // в Windows выключены анимации — и у острова меньше движения
+            if (int.TryParse(saved, out m) && m >= 0 && m < MotionNames.Length) return m;
+            return winAnimations ? 0 : 5;
+        }
+
+        // Анимации Windows переключили, пока Kapsula работает. Без своего выбора характер следует за Windows;
+        // со своим — характер и зверёк остаются, а сдвиги переходов и бегущие строки всё равно затихают (Still)
+        void WindowsAnimationsChanged()
+        {
+            bool still = !Native.WindowsAnimations();
+            if (still == winStill) return;
+            winStill = still;
+            ApplyMotion(sharedReduced ? 5 : OwnMotion(Store.Get("motion"), !still));
+        }
+
+        void LoadMotion()
+        {
+            int m = OwnMotion(Store.Get("motion"), !winStill);   // в Windows выключены анимации — и у острова меньше движения
             ApplyMotion(m);
             RideOn = Store.Get("petRide") != "0";
             CascadeOn = Store.Get("cascade") != "0";
@@ -58,8 +84,9 @@ namespace Kapsula
         void ApplyMotion(int m)
         {
             MotionStyle = m;
-            // «Меньше движения» — бегущие строки стоят, переключатели не скользят; строку, застывшую на полпути, — к началу
-            Marquee.Reduced = Switch.Reduced = m == 5;
+            // «Меньше движения» или анимации Windows выключены — бегущие строки стоят, переключатели не скользят,
+            // блоки в правке вкладки не качаются; строку, застывшую на полпути, — к началу
+            Marquee.Reduced = Switch.Reduced = Board.Still = Still;
             if (stageTitleM != null) stageTitleM.Restart();
             if (cMarq != null) { cMarq.Restart(); cDlMarq.Restart(); }                     // капсула: название и игра, которую качает Steam
             if (nTitleMarq != null) { nTitleMarq.Restart(); nArtistMarq.Restart(); }       // мини-плеер: название и исполнитель
@@ -104,7 +131,7 @@ namespace Kapsula
 
         void CascadeBlocks(int p, int startMs)
         {
-            if (!CascadeOn || ReducedMotion) return;
+            if (!CascadeOn || Still) return;
             Board b = BoardFor(p);
             if (b != null && !b.Editing) b.Cascade(startMs, 26);
         }
@@ -182,7 +209,8 @@ namespace Kapsula
         bool rFly, rHave;                  // rHave — rX, rY, rS знают, где он сидит «внутри» (капсула, чужое место)
         double rX, rY, rS = 1;             // левый верхний угол тела и масштаб — в координатах острова
         double fX, fY, fS, fArc;           // откуда летит и как высоко прыгает
-        int fAt, fMs, rLandAt, rFadeAt, rPokes, rPokeAt;
+        double fAt;                        // когда оттолкнулся — по точным часам NowMs: прыжок считается каждый кадр
+        int fMs, rLandAt, rFadeAt, rPokes, rPokeAt;
         readonly HashSet<PetView> rTouched = new HashSet<PetView>();   // чьи места занимал: если попутчика выключат, всем вернуть видимость
         List<Point> rimTips;               // нижний край острова в последнем кадре (капли жидкого края)
         double rimH, rimBl, rimBr;
@@ -523,7 +551,7 @@ namespace Kapsula
             double gx, gy, gs;
             if (!RiderSpot(out gx, out gy, out gs)) { gx = x0; gy = y0; gs = s0; }
             double dx = gx - x0, dy = gy - y0, d = Math.Sqrt(dx * dx + dy * dy);
-            fX = x0; fY = y0; fS = s0; fAt = Environment.TickCount;
+            fX = x0; fY = y0; fS = s0; fAt = NowMs();
             fMs = (int)Math.Max(280, Math.Min(620, 240 + d * 0.85));
             // прыжок дугой; в капсулу — почти без дуги (выше только край экрана), из капсулы вниз — короткий подскок
             fArc = rKind == 1 ? 5 : rKind == 5 ? 6 : dy > 60 ? 9 : Math.Max(12, Math.Min(42, 12 + Math.Abs(dx) * 0.12 + Math.Max(0, -dy) * 0.08));
@@ -616,7 +644,7 @@ namespace Kapsula
                 }
                 if (!goal) { StartFade(); return; }
                 lastGX = gx; lastGY = gy; lastGS = gs; lastGoalOk = true;
-                double p = Clamp01(unchecked(now - fAt) / (double)fMs);
+                double p = Clamp01((NowMs() - fAt) / fMs);   // точные часы: по TickCount на 144–180 Гц прыжок шёл бы рывками
                 // отталкивается резко и мягко приземляется; дуга — парабола по пройденному пути, вершина посередине
                 double e = 1 - Math.Pow(1 - p, 2.4);
                 double x = fX + (gx - fX) * e, y = fY + (gy - fY) * e - fArc * 4 * e * (1 - e), s = fS + (gs - fS) * e;
@@ -1321,7 +1349,7 @@ namespace Kapsula
             dropZones[2].Opacity = images ? 1 : 0.38;
             ((TextBlock)((StackPanel)dropZones[2].Child).Children[2]).Text = images ? DropSubs[2] : "Только для картинок";
             dropHost.Visibility = Visibility.Visible;
-            dropHost.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(ReducedMotion ? 80 : 160)));
+            dropHost.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(Still ? 80 : 160)));
             if (dropTimer == null)
             {
                 dropTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
@@ -1341,7 +1369,7 @@ namespace Kapsula
                 dropZones[i].BorderBrush = on ? (Brush)accent : Line;
                 dropZones[i].Background = on ? Glass.Strong : Glass.Fill;
                 var st = (ScaleTransform)dropZones[i].RenderTransform;
-                var a = new DoubleAnimation(on ? 1.035 : 1, TimeSpan.FromMilliseconds(ReducedMotion ? 1 : 160)) { EasingFunction = SlideEase };
+                var a = new DoubleAnimation(on ? 1.035 : 1, TimeSpan.FromMilliseconds(Still ? 1 : 160)) { EasingFunction = SlideEase };
                 st.BeginAnimation(ScaleTransform.ScaleXProperty, a); st.BeginAnimation(ScaleTransform.ScaleYProperty, a);
             }
             RiderRetarget();
@@ -1370,7 +1398,7 @@ namespace Kapsula
                 st.BeginAnimation(ScaleTransform.ScaleXProperty, null); st.BeginAnimation(ScaleTransform.ScaleYProperty, null);
                 st.ScaleX = st.ScaleY = 1;
             }
-            var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(ReducedMotion ? 60 : 150));
+            var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(Still ? 60 : 150));
             fade.Completed += delegate { if (!dropOn) dropHost.Visibility = Visibility.Collapsed; };
             dropHost.BeginAnimation(UIElement.OpacityProperty, fade);
             RiderRetarget();
@@ -1441,7 +1469,9 @@ namespace Kapsula
         // перебивали бы друг друга. Плавность главнее: пока на острове что-то движется или ждёт вас (кадры острова,
         // зверёк, музыка, Claude Code, загрузка, запись, попутчик, таймер, надпись), — 30 раз в секунду. Иначе
         // свёрнутый остров, когда курсор далеко, проверяет его 10 раз в секунду: приближение курсора всё равно
-        // замечается вовремя, а компьютер лишний раз не просыпается.
+        // замечается вовремя, а компьютер лишний раз не просыпается. Пока зажата кнопка мыши (тащат файл), опрос частый
+        // и вдали: окно пропускает мышь насквозь (PassMouseTick), и файл, брошенный на остров сразу с разлёта, ушёл бы
+        // окну под ним, не заметь опрос курсор над островом раньше, чем кнопку отпустят.
         DispatcherTimer pollTimer;
         bool calm;   // опрос сейчас редкий — тогда OnPoll смотрит громкость и Caps Lock на каждом шаге
         void CalmCheck()
@@ -1449,7 +1479,7 @@ namespace Kapsula
             if (pollTimer == null) return;
             bool want = false;
             if (state == 0 && !frameOn && !petLively && !toastOn && !(media.Has && media.Playing) && !GamerMode && !timerRinging && claudeState == 0 && dlActive == null && steamDlApp == null
-                && !Recorder.Active && !rOut && !walkerOut && ForceOpen == -1 && !Until(happyUntil))
+                && !Recorder.Active && !rOut && !walkerOut && ForceOpen == -1 && !Until(happyUntil) && !MouseHeld())
             {
                 Native.POINT pt;
                 if (Native.GetCursorPos(out pt))

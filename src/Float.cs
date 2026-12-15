@@ -24,7 +24,7 @@ namespace Kapsula
         readonly Spring sBar = new Spring(0, 320, 36);      // 1 — остров в верхней полосе dock.txt: ушей нет совсем
         bool dragArm, dragging;
         Point dragStart; double dragL, dragT;
-        bool glideOn; double glFromL, glFromT, glToL, glToT; int glAt;
+        bool glideOn; double glFromL, glFromT, glToL, glToT, glAt;   // glAt — по точным часам NowMs (IslandWindow.cs)
         const double SnapTop = 26, SnapEdge = 24, EdgeGap = 8;
 
         void LoadDetach()
@@ -39,8 +39,11 @@ namespace Kapsula
             }
         }
 
+        // Монитор острова: выбранный в настройках, в режиме «Где активное окно» — тот, куда остров перешёл (Follow.cs).
+        // Такого монитора нет (отключили) — главный
         WF.Screen IslandScreen()
         {
+            if (MonitorIndex == FollowActive) return ScreenByName(followScreen) ?? WF.Screen.PrimaryScreen;
             var all = WF.Screen.AllScreens;
             return MonitorIndex >= 0 && MonitorIndex < all.Length ? all[MonitorIndex] : WF.Screen.PrimaryScreen;
         }
@@ -60,8 +63,8 @@ namespace Kapsula
         // Плавно перевести окно (когда остров встаёт на место или прилипает к краю)
         void GlideTo(double l, double t)
         {
-            if (ReducedMotion) { Left = l; Top = t; return; }
-            glFromL = Left; glFromT = Top; glToL = l; glToT = t; glAt = Environment.TickCount; glideOn = true;
+            if (Still) { Left = l; Top = t; return; }
+            glFromL = Left; glFromT = Top; glToL = l; glToT = t; glAt = NowMs(); glideOn = true;
             Wake();
         }
 
@@ -75,7 +78,7 @@ namespace Kapsula
             shift |= sNudge.Step(dt);
             if (glideOn)
             {
-                double p = Clamp01(unchecked(Environment.TickCount - glAt) / 260.0);
+                double p = Clamp01((NowMs() - glAt) / 260.0);
                 double e = 1 - Math.Pow(1 - p, 3);
                 Left = glFromL + (glToL - glFromL) * e;
                 Top = glFromT + (glToT - glFromT) * e;

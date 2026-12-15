@@ -191,6 +191,7 @@ namespace Kapsula
             dvStreamSeen = inStream;
             if (!(dvStreamHold != 0 && unchecked(nowT - dvStreamHold) < 0 && inStream != dvStream)) { dvStream = inStream; dvStreamHold = 0; }
             dvVideo = DFlag(d, "video");
+            DemoCaptureCheck();   // демка началась — остров прячется от захвата сразу, а не через полсекунды
             dvChannel = DText(d, "channel"); dvGuild = DText(d, "guild");
             // кто в канале: имя, аватарка, говорит ли, выключен ли микрофон или звук — для карточки звонка
             var people = new List<DvPerson>();
@@ -311,7 +312,7 @@ namespace Kapsula
             SetCardBadge(SourceIcon("discord"));
             FitCard();
             cardUntil = Environment.TickCount + 60000;
-            if (ReducedMotion) return;
+            if (Still) return;
             // зелёная кнопка мягко «дышит», пока звонят
             if (ringPulse == null) { ringPulse = new ScaleTransform(1, 1); cardNo.RenderTransformOrigin = new Point(0.5, 0.5); cardNo.RenderTransform = ringPulse; }
             var beat = new System.Windows.Media.Animation.DoubleAnimationUsingKeyFrames { RepeatBehavior = System.Windows.Media.Animation.RepeatBehavior.Forever };
@@ -455,6 +456,7 @@ namespace Kapsula
             else if (cmd == "leave") { dvInCall = false; dvLeaveHold = until; DiscordCallTick(); }
             else if (cmd.StartsWith("stream:")) { dvStream = true; dvStreamHold = Environment.TickCount + 6000; }   // демка запускается дольше
             else if (cmd == "unstream") { dvStream = false; dvStreamHold = Environment.TickCount + 3000; }
+            DemoCaptureCheck();
             callMuted = dvMute || dvDeaf;
             PaintMute();
             RenderCompact();

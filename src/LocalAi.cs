@@ -2,7 +2,8 @@
 // Qwen прямо на этом компьютере — без ключей и без интернета во время разговора.
 // По кнопке в настройках Kapsula скачивает две вещи: llama.cpp (открытый движок для запуска нейросетей,
 // github.com/ggml-org/llama.cpp, сборка с Vulkan — работает на видеокартах NVIDIA, AMD и Intel, а без них на процессоре)
-// и саму модель Qwen 3.5 в формате GGUF (huggingface.co/unsloth). Всё лежит в %LOCALAPPDATA%\Kapsula\ai.
+// и саму модель Qwen 3.5 в формате GGUF (huggingface.co/unsloth). Версии закреплены (LlamaTag, ModelInfo.Rev),
+// у каждого файла сверяется SHA-256. Всё лежит в %LOCALAPPDATA%\Kapsula\ai.
 // Kapsula запускает llama-server (только на 127.0.0.1 — снаружи к нему не подключиться) на первом вопросе в чате
 // и полностью выгружает по кнопке «Очистить»; на всякий случай — и после 15 минут без вопросов. Вместе с Kapsula закрывается и он.
 using System;
@@ -22,17 +23,25 @@ namespace Kapsula
         public class ModelInfo
         {
             public string Id, Name, Repo, File, Proj, Note;
+            // Rev — коммит репозитория на huggingface.co: файлы берутся именно из него, а не из ветки main, которую
+            // могут перезаписать. Sha и ProjSha — SHA-256 модели и «зрения» в этом коммите
+            public string Rev, Sha, ProjSha;
             public double SizeGb;    // модель + картинки (mmproj)
             public double RamGb;     // сколько памяти нужно, чтобы работала нормально
         }
 
         public static readonly ModelInfo[] Models =
         {
-            new ModelInfo { Id = "qwen3.5-0.8b", Name = "0.8B", Repo = "unsloth/Qwen3.5-0.8B-GGUF", File = "Qwen3.5-0.8B-Q4_K_M.gguf", Proj = "mmproj-F16.gguf", SizeGb = 0.7, RamGb = 2, Note = "самая маленькая и быстрая, для слабых ПК — простые вопросы и перевод" },
-            new ModelInfo { Id = "qwen3.5-2b", Name = "2B", Repo = "unsloth/Qwen3.5-2B-GGUF", File = "Qwen3.5-2B-Q4_K_M.gguf", Proj = "mmproj-F16.gguf", SizeGb = 1.8, RamGb = 4, Note = "быстрая, для ноутбуков без видеокарты" },
-            new ModelInfo { Id = "qwen3.5-4b", Name = "4B", Repo = "unsloth/Qwen3.5-4B-GGUF", File = "Qwen3.5-4B-Q4_K_M.gguf", Proj = "mmproj-F16.gguf", SizeGb = 3.2, RamGb = 8, Note = "золотая середина: заметно умнее, всё ещё быстрая" },
-            new ModelInfo { Id = "qwen3.5-9b", Name = "9B", Repo = "unsloth/Qwen3.5-9B-GGUF", File = "Qwen3.5-9B-Q4_K_M.gguf", Proj = "mmproj-F16.gguf", SizeGb = 6.2, RamGb = 12, Note = "самая умная из небольших, лучше с видеокартой от 8 ГБ" },
-            new ModelInfo { Id = "qwen3.5-35b-a3b", Name = "35B-A3B", Repo = "unsloth/Qwen3.5-35B-A3B-GGUF", File = "Qwen3.5-35B-A3B-Q4_K_M.gguf", Proj = "mmproj-F16.gguf", SizeGb = 21.4, RamGb = 32, Note = "большая, для мощных ПК с 32 ГБ памяти и больше; отвечает быстро для своего размера" },
+            new ModelInfo { Id = "qwen3.5-0.8b", Name = "0.8B", Repo = "unsloth/Qwen3.5-0.8B-GGUF", File = "Qwen3.5-0.8B-Q4_K_M.gguf", Proj = "mmproj-F16.gguf", SizeGb = 0.7, RamGb = 2, Note = "самая маленькая и быстрая, для слабых ПК — простые вопросы и перевод",
+                Rev = "6ab461498e2023f6e3c1baea90a8f0fe38ab64d0", Sha = "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517", ProjSha = "56e4c6cfe73b0c82e3e82bc518d7591997e61d81f723fc41a586f4fa69ea2453" },
+            new ModelInfo { Id = "qwen3.5-2b", Name = "2B", Repo = "unsloth/Qwen3.5-2B-GGUF", File = "Qwen3.5-2B-Q4_K_M.gguf", Proj = "mmproj-F16.gguf", SizeGb = 1.8, RamGb = 4, Note = "быстрая, для ноутбуков без видеокарты",
+                Rev = "f6d5376be1edb4d416d56da11e5397a961aca8ae", Sha = "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223", ProjSha = "7035e9cb8d7c6a9681d07eef9a364783e86ea4cd73faab2eabb4f43a101830c7" },
+            new ModelInfo { Id = "qwen3.5-4b", Name = "4B", Repo = "unsloth/Qwen3.5-4B-GGUF", File = "Qwen3.5-4B-Q4_K_M.gguf", Proj = "mmproj-F16.gguf", SizeGb = 3.2, RamGb = 8, Note = "золотая середина: заметно умнее, всё ещё быстрая",
+                Rev = "e87f176479d0855a907a41277aca2f8ee7a09523", Sha = "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4", ProjSha = "cd88edcf8d031894960bb0c9c5b9b7e1fea6ebee02b9f7ce925a00d12891f864" },
+            new ModelInfo { Id = "qwen3.5-9b", Name = "9B", Repo = "unsloth/Qwen3.5-9B-GGUF", File = "Qwen3.5-9B-Q4_K_M.gguf", Proj = "mmproj-F16.gguf", SizeGb = 6.2, RamGb = 12, Note = "самая умная из небольших, лучше с видеокартой от 8 ГБ",
+                Rev = "3885219b6810b007914f3a7950a8d1b469d598a5", Sha = "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8", ProjSha = "f70dc3509053962b0d0d3ee8a7eacebf5d60aa560cad78254ae8698516ae029f" },
+            new ModelInfo { Id = "qwen3.5-35b-a3b", Name = "35B-A3B", Repo = "unsloth/Qwen3.5-35B-A3B-GGUF", File = "Qwen3.5-35B-A3B-Q4_K_M.gguf", Proj = "mmproj-F16.gguf", SizeGb = 21.4, RamGb = 32, Note = "большая, для мощных ПК с 32 ГБ памяти и больше; отвечает быстро для своего размера",
+                Rev = "bc014a17be43adabd7066b7a86075ff935c6a4e2", Sha = "3b46d1066bc91cc2d613e3bc22ce691dd77e6f0d33c9060690d24ce6de494375", ProjSha = "a516ab92e8240da4734d68352bdfba84c16e830ee40010b8fac80d69c77272ff" },
         };
 
         static string Root { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Kapsula", "ai"); } }
@@ -94,8 +103,8 @@ namespace Kapsula
                     ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;
                     if (!EngineReady) GetEngine(WantedEngine());
                     Directory.CreateDirectory(Path.Combine(ModelsDir, m.Id));
-                    if (!File.Exists(ProjPath(m))) Fetch(HfUrl(m.Repo, m.Proj), ProjPath(m), "Скачиваю зрение модели");
-                    if (!File.Exists(ModelPath(m))) Fetch(HfUrl(m.Repo, m.File), ModelPath(m), "Скачиваю Qwen " + m.Name);
+                    if (!File.Exists(ProjPath(m))) Fetch(HfUrl(m.Repo, m.Rev, m.Proj), ProjPath(m), "Скачиваю зрение модели", m.ProjSha);
+                    if (!File.Exists(ModelPath(m))) Fetch(HfUrl(m.Repo, m.Rev, m.File), ModelPath(m), "Скачиваю Qwen " + m.Name, m.Sha);
                     Status = "Готово";
                 }
                 catch (Exception ex)
@@ -114,7 +123,8 @@ namespace Kapsula
             th.Start();
         }
 
-        static string HfUrl(string repo, string file) { return "https://huggingface.co/" + repo + "/resolve/main/" + file + "?download=true"; }
+        // Файл модели из закреплённого коммита (rev), а не из ветки main
+        public static string HfUrl(string repo, string rev, string file) { return "https://huggingface.co/" + repo + "/resolve/" + rev + "/" + file + "?download=true"; }
 
         // ---- какой движок нужен этому ПК. На видеокартах NVIDIA сборка на CUDA в разы быстрее Vulkan
         // (на RTX 3080 с Qwen 3.5 9B — 92 слова в секунду против 7), хоть и весит около 600 МБ.
@@ -161,50 +171,81 @@ namespace Kapsula
             th.IsBackground = true; th.Start();
         }
 
-        // Свежая сборка llama.cpp с GitHub: ищем в последних выпусках архив для Windows (и библиотеки CUDA, если нужны)
+        // ---- llama.cpp закреплён на одном выпуске: свежая сборка может поменять ключи запуска и сломать Qwen у всех сразу,
+        // а архив, у которого не сошлась сумма SHA-256, не распаковывается и не запускается. Поднять версию: ключ
+        // --qwenengines <файл> записывает тег, архивы и их суммы из свежего выпуска — перенести их сюда, затем --qwentest
+        public const string LlamaTag = "b13145";
+        const string LlamaBase = "https://github.com/ggml-org/llama.cpp/releases/download/" + LlamaTag + "/";
+        // вид движка, архив llama.cpp и его SHA-256, архив библиотек CUDA и его SHA-256 (у Vulkan их нет)
+        static readonly string[][] EngineFiles =
+        {
+            new string[] { "vulkan", "llama-" + LlamaTag + "-bin-win-vulkan-x64.zip", "fb1c536678ac01fb08246789acf1d80010ff6be6b805fd429e0f13e64db8f0f9", null, null },
+            new string[] { "cuda-12", "llama-" + LlamaTag + "-bin-win-cuda-12.4-x64.zip", "6f442388f1c6c97cebe249298d46b9b3dd34314b48532a1a2ab3c569b2c8d5ed",
+                "cudart-llama-bin-win-cuda-12.4-x64.zip", "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6" },
+            new string[] { "cuda-13", "llama-" + LlamaTag + "-bin-win-cuda-13.5-x64.zip", "e62075efea77fd7f5561a36dd8609fa03e86d7bc9ccafab9037d4e28582cb95c",
+                "cudart-llama-bin-win-cuda-13.5-x64.zip", "c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba" },
+        };
+
+        // Закреплённая сборка llama.cpp с GitHub: архив для Windows и библиотеки CUDA, если нужны
         static void GetEngine(string kind)
         {
-            Status = "Ищу llama.cpp…";
-            string url, rt;
-            FindEngine(kind, out url, out rt);
-            DownloadEngine(kind, url, rt);
+            string url, sha, rt, rtSha;
+            PinnedEngine(kind, out url, out sha, out rt, out rtSha);
+            DownloadEngine(kind, url, sha, rt, rtSha);
         }
 
-        // Ссылки на архив llama.cpp (и библиотеки CUDA) в последних выпусках на GitHub
-        public static void FindEngine(string kind, out string url, out string rt)
+        // Прямые адреса архивов закреплённой сборки этого вида и их суммы; rt и rtSha — библиотеки CUDA (у Vulkan — null)
+        public static void PinnedEngine(string kind, out string url, out string sha, out string rt, out string rtSha)
+        {
+            url = null; sha = null; rt = null; rtSha = null;
+            foreach (string[] e in EngineFiles)
+                if (e[0] == kind)
+                {
+                    url = LlamaBase + e[1]; sha = e[2];
+                    if (e[3] != null) { rt = LlamaBase + e[3]; rtSha = e[4]; }
+                }
+            if (url == null) throw new Exception("нет сборки llama.cpp «" + kind + "»");
+        }
+
+        // Только для поднятия версии (ключ --qwenengines): самый свежий выпуск llama.cpp на GitHub со сборкой этого вида —
+        // тег, адреса архивов и их SHA-256 (суммы GitHub считает сам). Скачивание Qwen сюда не ходит
+        public static void LatestEngine(string kind, out string tag, out string url, out string sha, out string rt, out string rtSha)
         {
             string json = GetString("https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=8");
             var rel = new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.DeserializeObject(json) as object[];
             string cudaVer = kind == "cuda-13" ? "-bin-win-cuda-13." : "-bin-win-cuda-12.";
-            url = null; rt = null;
+            tag = null; url = null; sha = null; rt = null; rtSha = null;
             if (rel != null)
                 foreach (object r in rel)
                 {
-                    var assets = Get(r as Dictionary<string, object>, "assets") as object[];
+                    var rd = r as Dictionary<string, object>;
+                    var assets = Get(rd, "assets") as object[];
                     if (assets == null) continue;
-                    url = null; rt = null;
+                    tag = Get(rd, "tag_name") as string; url = null; sha = null; rt = null; rtSha = null;
                     foreach (object a in assets)
                     {
                         var ad = a as Dictionary<string, object>;
                         string name = Get(ad, "name") as string ?? "", link = Get(ad, "browser_download_url") as string;
+                        string digest = Get(ad, "digest") as string ?? "";
+                        string h = digest.StartsWith("sha256:") ? digest.Substring(7) : "нет суммы";
                         if (!name.EndsWith("-x64.zip")) continue;
-                        if (kind == "vulkan") { if (name.StartsWith("llama-") && name.EndsWith("-bin-win-vulkan-x64.zip")) url = link; }
-                        else if (name.StartsWith("llama-") && name.Contains(cudaVer)) url = link;
-                        else if (name.StartsWith("cudart-llama") && name.Contains(cudaVer)) rt = link;
+                        if (kind == "vulkan") { if (name.StartsWith("llama-") && name.EndsWith("-bin-win-vulkan-x64.zip")) { url = link; sha = h; } }
+                        else if (name.StartsWith("llama-") && name.Contains(cudaVer)) { url = link; sha = h; }
+                        else if (name.StartsWith("cudart-llama") && name.Contains(cudaVer)) { rt = link; rtSha = h; }
                     }
                     if (url != null && (kind == "vulkan" || rt != null)) break;
                 }
             if (url == null || kind != "vulkan" && rt == null) throw new Exception("не нашёл сборку llama.cpp для Windows на GitHub");
         }
 
-        static void DownloadEngine(string kind, string url, string rt)
+        static void DownloadEngine(string kind, string url, string sha, string rt, string rtSha)
         {
             Directory.CreateDirectory(Root);
             string tmp = EngineDir + ".new";
             if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
             string zip = Path.Combine(Root, "llama.zip"), zip2 = Path.Combine(Root, "cudart.zip");
-            Fetch(url, zip, "Скачиваю llama.cpp" + (kind == "vulkan" ? "" : " для NVIDIA"));
-            if (rt != null) Fetch(rt, zip2, "Скачиваю библиотеки CUDA");
+            Fetch(url, zip, "Скачиваю llama.cpp" + (kind == "vulkan" ? "" : " для NVIDIA"), sha);
+            if (rt != null) Fetch(rt, zip2, "Скачиваю библиотеки CUDA", rtSha);
             Status = "Распаковываю llama.cpp…";
             System.IO.Compression.ZipFile.ExtractToDirectory(zip, tmp);
             // в архиве файлы могут лежать во вложенной папке — берём ту, где llama-server.exe
@@ -230,10 +271,11 @@ namespace Kapsula
             using (var sr = new StreamReader(r.GetResponseStream(), Encoding.UTF8)) return sr.ReadToEnd();
         }
 
-        // Скачивание в файл .part с докачкой после обрыва; готовый файл появляется только целиком
-        static void Fetch(string url, string dest, string what)
+        // Скачивание в файл .part с докачкой после обрыва; готовый файл появляется только целиком и с верной суммой SHA-256
+        static void Fetch(string url, string dest, string what, string sha)
         {
             string part = dest + ".part";
+            bool old = File.Exists(part);   // недокачанное с прошлого раза — могло остаться и от прежней версии файла
             for (int attempt = 0; ; attempt++)
             {
                 long have = File.Exists(part) ? new FileInfo(part).Length : 0;
@@ -266,18 +308,55 @@ namespace Kapsula
                         }
                     }
                     if (Total > 0 && new FileInfo(part).Length < Total) throw new IOException("файл скачался не полностью");
-                    if (File.Exists(dest)) File.Delete(dest);
-                    File.Move(part, dest);
-                    return;
                 }
                 catch (OperationCanceledException) { throw; }
-                catch (Exception)
+                catch (Exception ex)
                 {
+                    // кусок с прошлого раза длиннее нужного файла (сервер отвечает 416) — начинаем заново
+                    var we = ex as WebException;
+                    var hr = we != null ? we.Response as HttpWebResponse : null;
+                    bool tooLong = old && hr != null && (int)hr.StatusCode == 416;
+                    // ответ с ошибкой держит соединение до сборки мусора, а их к одному адресу всего два — закрываем, когда код прочитан
+                    if (we != null && we.Response != null) try { we.Response.Close(); } catch { }
                     if (cancel) throw new OperationCanceledException();
+                    if (tooLong) { File.Delete(part); old = false; continue; }
                     if (attempt >= 4) throw;
                     Status = what + " — связь прервалась, продолжаю…";
                     Thread.Sleep(2000 * (attempt + 1));
+                    continue;
                 }
+                Status = "Проверяю скачанное";
+                if (FileSha256(part) != sha)
+                {
+                    File.Delete(part);
+                    // докачивали кусок, оставшийся с прошлого раза, — качаем файл заново целиком, но только один раз
+                    if (old) { old = false; continue; }
+                    throw new IOException("файл пришёл повреждённым — не сошлась контрольная сумма");
+                }
+                if (File.Exists(dest)) File.Delete(dest);
+                File.Move(part, dest);
+                return;
+            }
+        }
+
+        // SHA-256 файла строчными буквами. Done и Total показывают, сколько уже проверено: большую модель — до минуты
+        public static string FileSha256(string path)
+        {
+            using (var h = new System.Security.Cryptography.SHA256CryptoServiceProvider())
+            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20))
+            {
+                Total = fs.Length;
+                Interlocked.Exchange(ref Done, 0);
+                byte[] buf = new byte[1 << 20];
+                int n;
+                while ((n = fs.Read(buf, 0, buf.Length)) > 0)
+                {
+                    if (cancel) throw new OperationCanceledException();
+                    h.TransformBlock(buf, 0, n, null, 0);
+                    Interlocked.Add(ref Done, n);
+                }
+                h.TransformFinalBlock(buf, 0, 0);
+                return BitConverter.ToString(h.Hash).Replace("-", "").ToLowerInvariant();
             }
         }
 

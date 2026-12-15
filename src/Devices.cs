@@ -187,5 +187,6 @@ namespace Kapsula
         public bool? WifiOn, BtOn, VpnOn;
         public List<BtDevice> Bt = new List<BtDevice>();
         public Dictionary<string, int> BtBattery = new Dictionary<string, int>();   // заряд по имени устройства, если Windows его знает
+        public List<BtBattery.Device> Gadgets = new List<BtBattery.Device>();       // подключённые не звуковые: мышь, клавиатура, геймпад, телефон
     }
 }

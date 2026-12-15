@@ -7,7 +7,7 @@
 //  • Программы — ярлыки меню «Пуск», программы магазина (shell:AppsFolder) и установленные игры Steam и Epic Games
 //    (группа «Игры»; ярлык «Пуска» на ту же игру второй плитки не даёт). Список и значки лежат в памяти и на диске
 //    (Store.Dir\library: list.txt и маленькие PNG), поэтому первое открытие мгновенное; перечитываются в фоне —
-//    вскоре после запуска и при каждом открытии.
+//    вскоре после запуска, а при открытии — если с прошлого раза прошло 10 минут или в «Пуске» поменялись ярлыки.
 //  • Поиск нечёткий: начало названия, начало слова, подстрока, буквы по порядку. Запрос ищется как есть, в другой
 //    раскладке («ntktuhfv» → «телеграм») и транслитом («телеграм» ↔ «Telegram»). Кроме программ — страницы
 //    «Параметров Windows» и команды строки острова.
@@ -37,7 +37,8 @@ namespace Kapsula
         public string Path = "", Target = "", Aumid = "", Folder = "";   // ярлык, его цель, AUMID программы магазина, папка в «Пуске»
         public string[] Words = new string[0];                         // ключевые слова страницы параметров или команды
         public string Group = "";      // группа задана заранее (игры Steam и Epic — «Игры»); пусто — по названию (Lib.Group)
-        public string Icon = "";       // откуда брать значок, если не у самого ярлыка: .ico, картинка или exe (только при сборе списка)
+        public string Icon = "";       // откуда брать значок, если не у самого ярлыка: .ico, картинка или exe (найденный exe игры
+                                       // хранится и в list.txt — при следующем сборе папку игры заново не обходим)
         public int Score;                                              // насколько подходит к запросу (Lib.Search)
         public int Runs;                                               // сколько раз запускали из библиотеки: поровну по весу — чаще выше
     }
@@ -380,6 +381,18 @@ namespace Kapsula
         // Сколько мс прошло с отметки at (0 — отметки нет: −1)
         public static int Since(int at, int now) { return at == 0 ? -1 : Math.Max(0, unchecked(now - at)); }
 
+        // Перечитывать ли список программ при открытии библиотеки. Полный сбор — сотни ярлыков, программы магазина и папки
+        // игр, а набор программ меняется редко: заново — если списка ещё не собирали (scanAt = 0), с прошлого сбора прошло
+        // RescanMs или отпечаток папок (LibStartStamp) стал другим — ярлык, игра или программа магазина появились или пропали.
+        // Разница отметок меньше нуля — счётчик времени перевалил через край (раз в 24,9 суток): давно, перечитываем
+        public const int RescanMs = 10 * 60 * 1000;
+        public static bool RescanOnOpen(int scanAt, int now, long stampAtScan, long stampNow)
+        {
+            if (scanAt == 0) return true;
+            int d = unchecked(now - scanAt);
+            return d < 0 || d >= RescanMs || stampAtScan != stampNow;
+        }
+
         // ------------------------------------------------------------ «Часто» и счётчики запусков
         // Запуски из библиотеки: «ключ*число|ключ*число». Ключи — пути и AUMID, «*» и «|» в них не бывает
         public static Dictionary<string, int> ParseRuns(string s)
@@ -694,18 +707,18 @@ namespace Kapsula
             return sb.ToString();
         }
 
-        // Строка списка программ на диске и обратно: поля через табуляцию. Седьмое поле — заданная группа (игры); в
-        // списках прежних версий его нет — тогда группа по названию
+        // Строка списка программ на диске и обратно: поля через табуляцию. Седьмое поле — заданная группа (игры), восьмое —
+        // откуда значок (найденный exe игры). В списках прежних версий их нет — тогда группа по названию, а exe ищется заново
         public static string ToLine(LibItem it)
         {
-            return string.Join("\t", new string[] { it.Key, it.Name, it.Path, it.Target, it.Aumid, it.Folder, it.Group ?? "" });
+            return string.Join("\t", new string[] { it.Key, it.Name, it.Path, it.Target, it.Aumid, it.Folder, it.Group ?? "", it.Icon ?? "" });
         }
 
         public static LibItem FromLine(string line)
         {
             string[] p = (line ?? "").Split('\t');
             if (p.Length < 6 || p[0].Length == 0 || p[1].Length == 0) return null;
-            return new LibItem { Kind = App, Key = p[0], Name = p[1], Path = p[2], Target = p[3], Aumid = p[4], Folder = p[5], Group = p.Length > 6 ? p[6] : "" };
+            return new LibItem { Kind = App, Key = p[0], Name = p[1], Path = p[2], Target = p[3], Aumid = p[4], Folder = p[5], Group = p.Length > 6 ? p[6] : "", Icon = p.Length > 7 ? p[7] : "" };
         }
     }
 
@@ -735,8 +748,9 @@ namespace Kapsula
         int libSel;
         int libPrev;                    // что было на острове до библиотеки: туда и возвращаемся
         IntPtr libPrevFg;               // окно, в котором вы работали: Esc возвращает ему фокус
-        bool libBtnDown, libFrozen, libScanning;
+        bool libBtnDown, libFrozen, libScanning, libStamping;
         int libScanAt;
+        long libStamp;                  // отпечаток папок «Пуска», игр и магазина на момент прошлого сбора (LibStartStamp, Lib.RescanOnOpen)
         int libOpenAt, libToggleAt, libAutoCloseAt;   // Environment.TickCount | 1; 0 — не было
         int libTune;                    // пружины перехода: 0 — обычные (характер анимаций), 1 — открытие, 2 — закрытие
         bool libScanPending;            // список поменялся, пока библиотека раскрывалась: перерисуем, когда встанет
@@ -847,7 +861,86 @@ namespace Kapsula
             if (!Capturable) LibFront();
             if (!GifRec) { libBox.Focus(); Keyboard.Focus(libBox); }   // запись сцены (Scenes.cs) набирает сама и фокус не трогает
             LibCascade();
-            LibScanSoon(450);   // список перечитывается в фоне и при каждом открытии — когда форма уже раскрылась
+            LibRescanOnOpen();
+        }
+
+        // Список перечитывается в фоне, когда форма уже раскрылась, — если пора (Lib.RescanOnOpen): прошло 10 минут или
+        // поменялись ярлыки «Пуска», игры Steam и Epic или программы магазина. Отпечаток папок снимается в фоне: это обход
+        // папок без чтения ярлыков (LibStartStamp)
+        void LibRescanOnOpen()
+        {
+            if (Demo || libScanning || libStamping) return;
+            int at = libScanAt;
+            long was = libStamp;
+            if (Lib.RescanOnOpen(at, Environment.TickCount, was, was)) { LibScanSoon(450); return; }
+            libStamping = true;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                long now = was;
+                try { now = LibStartStamp(); } catch { }
+                Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    libStamping = false;
+                    if (libScanAt == at && Lib.RescanOnOpen(at, Environment.TickCount, was, now))
+                        LibScanSoon(Math.Max(50, 450 - Math.Max(0, Lib.Since(libOpenAt, Environment.TickCount))));
+                }));
+            });
+        }
+
+        // Отпечаток мест, откуда берётся список программ. Папки «Пуска» (все ярлыки) — со всеми подпапками. Без обхода
+        // вглубь: steamapps каждой библиотеки Steam (появился или пропал appmanifest_*.acf), манифесты Epic Games и
+        // %LOCALAPPDATA%\Packages — у каждой установленной программы магазина там своя папка, а ярлыка в «Пуске» у неё нет
+        static long LibStartStamp()
+        {
+            var flat = new List<string>();
+            try { foreach (string lib in Steam.Libraries()) flat.Add(System.IO.Path.Combine(lib, "steamapps")); } catch { }
+            try { flat.Add(Epic.ManifestDir()); } catch { }
+            try { flat.Add(System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Packages")); } catch { }
+            return SourcesStamp(new string[] { Environment.GetFolderPath(Environment.SpecialFolder.Programs), Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms) }, flat.ToArray());
+        }
+
+        // Отпечаток набора папок: deep — со всеми подпапками (DirStamp), flat — только сама папка (DirTime)
+        public static long SourcesStamp(string[] deep, string[] flat)
+        {
+            long h = 17;
+            foreach (string d in deep) h = unchecked(h * 31 + DirStamp(d));
+            foreach (string d in flat) h = unchecked(h * 31 + DirTime(d));
+            return h;
+        }
+
+        // Время изменения одной папки, без подпапок: файл в ней появился, пропал или переименован — время другое. 0 — папки нет
+        public static long DirTime(string dir)
+        {
+            try { return !string.IsNullOrEmpty(dir) && System.IO.Directory.Exists(dir) ? System.IO.Directory.GetLastWriteTimeUtc(dir).Ticks : 0; }
+            catch { return 0; }
+        }
+
+        // Отпечаток папки со всеми подпапками (вглубь — как WalkLnk). Файл в папке появился, пропал или переименован — у неё
+        // меняется время изменения, и отпечаток становится другим. Сами файлы не читаются
+        public static long DirStamp(string dir)
+        {
+            long h = 17;
+            DirStampWalk(dir, ref h, 0);
+            return h;
+        }
+
+        static void DirStampWalk(string dir, ref long h, int depth)
+        {
+            if (depth > 6 || string.IsNullOrEmpty(dir)) return;
+            string[] subs;
+            try
+            {
+                if (!System.IO.Directory.Exists(dir)) return;
+                h = unchecked(h * 31 + System.IO.Directory.GetLastWriteTimeUtc(dir).Ticks);
+                subs = System.IO.Directory.GetDirectories(dir);
+            }
+            catch { return; }
+            h = unchecked(h * 31 + subs.Length);
+            foreach (string s in subs)
+            {
+                try { if ((System.IO.File.GetAttributes(s) & System.IO.FileAttributes.ReparsePoint) != 0) continue; } catch { continue; }
+                DirStampWalk(s, ref h, depth + 1);
+            }
         }
 
         // restoreFocus — вернуть фокус окну, где вы работали (Esc, повторная команда); после запуска программы и щелчка
@@ -876,7 +969,7 @@ namespace Kapsula
         }
 
         // «Меньше движения» или анимации Windows выключены — панель встаёт сразу, без перетекания
-        bool LibStill() { return ReducedMotion || !SystemParameters.ClientAreaAnimation; }
+        bool LibStill() { return Still; }
 
         void LibSnap()
         {
@@ -1566,17 +1659,24 @@ namespace Kapsula
             if (libScanning || libScanAt != 0 && unchecked(Environment.TickCount - libScanAt) < 5000) return;
             libScanning = true;
             var known = new HashSet<string>(libIcons.Keys, StringComparer.OrdinalIgnoreCase);   // значки, что уже в памяти
+            // exe игр, найденные прошлым сбором (или прочитанные из list.txt): папки этих игр заново не обходим
+            var gameExes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (LibItem it in libApps) if (it.Icon.Length > 0 && it.Key.StartsWith("steam:", StringComparison.Ordinal)) gameExes[it.Key] = it.Icon;
             // оболочке Windows (ярлыки, shell:AppsFolder) нужен однопоточный COM — свой фоновый поток
             var t = new Thread(delegate()
             {
                 List<LibItem> items = null;
                 var icons = new Dictionary<string, ImageSource>();
-                try { items = LibCollect(known, icons); }
+                long stamp = 0;
+                try { stamp = LibStartStamp(); } catch { }   // до сбора: ярлык, добавленный во время сбора, заметит следующее открытие
+                try { items = LibCollect(known, icons, gameExes); }
                 catch (Exception ex) { Store.LogError("библиотека: список программ", ex); }
+                finally { EndOwnDispatcher(); }   // значки завели в потоке свой диспетчер WPF — гасим, иначе он остаётся на каждый сбор
                 Dispatcher.BeginInvoke(new Action(delegate
                 {
                     libScanning = false;
                     libScanAt = Environment.TickCount | 1;
+                    libStamp = stamp;
                     if (items == null) { if (state == 5 && libApps.Count == 0) RenderLibrary(); return; }
                     bool same = items.Count == libApps.Count;
                     for (int i = 0; same && i < items.Count; i++) same = Lib.ToLine(items[i]) == Lib.ToLine(libApps[i]);
@@ -1593,13 +1693,13 @@ namespace Kapsula
         }
 
         // В фоновом потоке: ярлыки «Пуска» и программы магазина, новые значки — в PNG на диск и в icons
-        List<LibItem> LibCollect(HashSet<string> known, Dictionary<string, ImageSource> icons)
+        List<LibItem> LibCollect(HashSet<string> known, Dictionary<string, ImageSource> icons, Dictionary<string, string> gameExes)
         {
             var items = new List<LibItem>();
             var targets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             // игры Steam и Epic — заранее: ярлык «Пуска» на такую игру не даёт второй плитки
-            List<LibItem> games = LibGames();
+            List<LibItem> games = LibGames(gameExes);
             var gameIds = new HashSet<string>();
             var gameDirs = new List<string>();
             foreach (LibItem g in games)
@@ -1608,49 +1708,65 @@ namespace Kapsula
                 string gd = System.IO.Directory.Exists(g.Target) ? g.Target : (g.Target.Length > 0 ? System.IO.Path.GetDirectoryName(g.Target) ?? "" : "");
                 if (gd.Length > 3) gameDirs.Add(gd.TrimEnd('\\') + "\\");
             }
-            foreach (Environment.SpecialFolder sf in new Environment.SpecialFolder[] { Environment.SpecialFolder.Programs, Environment.SpecialFolder.CommonPrograms })
+            // WScript.Shell — свой на этот сбор и в этом потоке, в конце освобождается: поток сбора живёт недолго, и объект,
+            // созданный в нём, после его конца больше не отвечал бы
+            object wsh = null;
+            try { wsh = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell")); }
+            catch (Exception ex) { Store.LogError("библиотека: ярлыки", ex); }
+            try
             {
-                string root = Environment.GetFolderPath(sf);
-                var files = new List<string>();
-                WalkLnk(root, files, 0);
-                foreach (string f in files)
+                foreach (Environment.SpecialFolder sf in new Environment.SpecialFolder[] { Environment.SpecialFolder.Programs, Environment.SpecialFolder.CommonPrograms })
                 {
-                    string name = System.IO.Path.GetFileNameWithoutExtension(f);
-                    string target, args, iconLoc;
-                    Shell.LnkDetails(f, out target, out args, out iconLoc);
-                    if (Lib.SkipShortcut(name, target)) continue;
-                    string sid = Lib.SteamRunId(target, args);
-                    if (sid.Length > 0 && gameIds.Contains(sid)) continue;   // ярлык на игру Steam — плитка уже есть
-                    if (target.Length > 0 && gameDirs.Exists(delegate(string gd) { return target.StartsWith(gd, StringComparison.OrdinalIgnoreCase); })) continue;
-                    if (!targets.Add(target.Length > 0 ? target : f)) continue;   // два ярлыка на одну программу — один
-                    if (target.Length == 0 && !names.Add(name)) continue;
-                    names.Add(name);
-                    string dir = System.IO.Path.GetDirectoryName(f) ?? "";
-                    string folder = dir.Length > root.Length ? dir.Substring(root.Length).Trim('\\') : "";
-                    items.Add(new LibItem { Kind = Lib.App, Name = name, Path = f, Target = target, Folder = folder, Key = Lib.AppKey(f, target, null), Icon = LibLnkIcon(target, iconLoc) });
+                    string root = Environment.GetFolderPath(sf);
+                    var files = new List<string>();
+                    WalkLnk(root, files, 0);
+                    foreach (string f in files)
+                    {
+                        string name = System.IO.Path.GetFileNameWithoutExtension(f);
+                        string target, args, iconLoc;
+                        Shell.LnkDetails(wsh, f, out target, out args, out iconLoc);
+                        if (Lib.SkipShortcut(name, target)) continue;
+                        string sid = Lib.SteamRunId(target, args);
+                        if (sid.Length > 0 && gameIds.Contains(sid)) continue;   // ярлык на игру Steam — плитка уже есть
+                        if (target.Length > 0 && gameDirs.Exists(delegate(string gd) { return target.StartsWith(gd, StringComparison.OrdinalIgnoreCase); })) continue;
+                        if (!targets.Add(target.Length > 0 ? target : f)) continue;   // два ярлыка на одну программу — один
+                        if (target.Length == 0 && !names.Add(name)) continue;
+                        names.Add(name);
+                        string dir = System.IO.Path.GetDirectoryName(f) ?? "";
+                        string folder = dir.Length > root.Length ? dir.Substring(root.Length).Trim('\\') : "";
+                        items.Add(new LibItem { Kind = Lib.App, Name = name, Path = f, Target = target, Folder = folder, Key = Lib.AppKey(f, target, null), Icon = LibLnkIcon(target, iconLoc) });
+                    }
                 }
             }
+            finally { Shell.Release(wsh); }
             // Программы магазина: в shell:AppsFolder у них AUMID вида «Издатель.Программа_хэш!App». Остальные записи там —
-            // те же ярлыки «Пуска», они уже есть
+            // те же ярлыки «Пуска», они уже есть. Объекты оболочки освобождаются сразу, а не когда-нибудь сборщиком мусора
+            object sh = null, folderObj = null, list = null;
             try
             {
                 Type st = Type.GetTypeFromProgID("Shell.Application");
-                object sh = Activator.CreateInstance(st);
-                object folderObj = st.InvokeMember("NameSpace", System.Reflection.BindingFlags.InvokeMethod, null, sh, new object[] { "shell:AppsFolder" });
-                object list = folderObj.GetType().InvokeMember("Items", System.Reflection.BindingFlags.InvokeMethod, null, folderObj, null);
+                sh = Activator.CreateInstance(st);
+                folderObj = st.InvokeMember("NameSpace", System.Reflection.BindingFlags.InvokeMethod, null, sh, new object[] { "shell:AppsFolder" });
+                list = folderObj.GetType().InvokeMember("Items", System.Reflection.BindingFlags.InvokeMethod, null, folderObj, null);
                 int count = (int)list.GetType().InvokeMember("Count", System.Reflection.BindingFlags.GetProperty, null, list, null);
                 for (int i = 0; i < count; i++)
                 {
                     object fi = list.GetType().InvokeMember("Item", System.Reflection.BindingFlags.InvokeMethod, null, list, new object[] { i });
                     if (fi == null) continue;
-                    string name = fi.GetType().InvokeMember("Name", System.Reflection.BindingFlags.GetProperty, null, fi, null) as string ?? "";
-                    string id = fi.GetType().InvokeMember("Path", System.Reflection.BindingFlags.GetProperty, null, fi, null) as string ?? "";
+                    string name, id;
+                    try
+                    {
+                        name = fi.GetType().InvokeMember("Name", System.Reflection.BindingFlags.GetProperty, null, fi, null) as string ?? "";
+                        id = fi.GetType().InvokeMember("Path", System.Reflection.BindingFlags.GetProperty, null, fi, null) as string ?? "";
+                    }
+                    finally { Shell.Release(fi); }
                     if (name.Length == 0 || id.IndexOf('!') <= 0 || id.IndexOf('\\') >= 0 || IslandWindow.NotApp(name) || names.Contains(name)) continue;
                     names.Add(name);
                     items.Add(new LibItem { Kind = Lib.App, Name = name, Aumid = id, Key = Lib.AppKey(null, null, id) });
                 }
             }
             catch (Exception ex) { Store.LogError("библиотека: программы магазина", ex); }
+            finally { Shell.Release(list); Shell.Release(folderObj); Shell.Release(sh); }
             foreach (LibItem g in games) if (names.Add(g.Name)) items.Add(g);   // та же программа уже есть ярлыком — одна плитка
             items.Sort(delegate(LibItem a, LibItem b) { return string.Compare(a.Name, b.Name, StringComparison.CurrentCultureIgnoreCase); });
 
@@ -1714,8 +1830,9 @@ namespace Kapsula
         const string LibIconsVersion = "2";
 
         // В фоновом потоке: установленные игры Steam (без служебных пакетов) и Epic Games — группа «Игры». Запуск —
-        // через сам клиент (steam://rungameid/…, com.epicgames.launcher://…), папка — папка установки
-        List<LibItem> LibGames()
+        // через сам клиент (steam://rungameid/…, com.epicgames.launcher://…), папка — папка установки.
+        // gameExes — exe игр, найденные прошлым сбором: файл на месте и в папке игры — её заново не обходим
+        List<LibItem> LibGames(Dictionary<string, string> gameExes)
         {
             var res = new List<LibItem>();
             try
@@ -1723,8 +1840,10 @@ namespace Kapsula
                 foreach (SteamGame g in Steam.Scan())
                 {
                     if (!g.Installed) continue;
-                    string icon = Steam.IconPath(g.Id) ?? "";
-                    if (icon.Length == 0 && g.Dir.Length > 0) icon = LibGameExe(g.Dir, g.Name, g.InstallDir);
+                    string icon = Steam.IconPath(g.Id) ?? "", was;
+                    if (icon.Length == 0 && g.Dir.Length > 0)
+                        icon = gameExes != null && gameExes.TryGetValue("steam:" + g.Id, out was) && was.StartsWith(g.Dir.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase) && System.IO.File.Exists(was)
+                            ? was : LibGameExe(g.Dir, g.Name, g.InstallDir);
                     res.Add(new LibItem { Kind = Lib.App, Name = g.Name, Key = "steam:" + g.Id, Path = Steam.RunUri(g.Id), Target = g.Dir, Folder = "Steam", Group = "Игры", Icon = icon });
                 }
             }

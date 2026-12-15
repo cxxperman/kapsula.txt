@@ -67,7 +67,7 @@ namespace Kapsula
                 Version v = File.Exists(old) ? VersionOf(old) : null;
                 if (v != null && v >= Mine) return;   // там версия не старее — ничего не трогаем
                 Autostart.Set(true);                  // теперь автозапуск — эта копия
-                Store.LogError("автозапуск", new Exception("перенаправлен на новую версию " + Mine + (v != null ? " вместо " + v : "")));
+                Store.LogNote("автозапуск", "перенаправлен на новую версию " + Mine + (v != null ? " вместо " + v : ""));   // обычное событие, не ошибка
                 if (v != null && File.Exists(old) && Path.GetExtension(old).Equals(".exe", StringComparison.OrdinalIgnoreCase))
                 {
                     try

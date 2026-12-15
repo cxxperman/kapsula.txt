@@ -73,10 +73,30 @@ namespace Kapsula
         [DllImport("kernel32.dll")] public static extern bool GetSystemTimes(out FILETIME idle, out FILETIME kernel, out FILETIME user);
         [DllImport("kernel32.dll")] public static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX m);
         [DllImport("powrprof.dll")] public static extern bool SetSuspendState(bool hibernate, bool force, bool wakeDisabled);
+        [DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint action, uint param, ref int value, uint winIni);
+        [StructLayout(LayoutKind.Sequential)] public struct SYSTEM_POWER_STATUS { public byte ACLineStatus, BatteryFlag, BatteryLifePercent, SystemStatusFlag; public int BatteryLifeTime, BatteryFullLifeTime; }
+        [DllImport("kernel32.dll")] public static extern bool GetSystemPowerStatus(out SYSTEM_POWER_STATUS s);
+        [DllImport("winmm.dll", CharSet = CharSet.Unicode)] public static extern bool PlaySound(string sound, IntPtr module, uint flags);
 
         public const int GWL_STYLE = -16, GWL_EXSTYLE = -20;
-        public const long WS_CAPTION = 0x00C00000, WS_EX_TOOLWINDOW = 0x80, WS_EX_NOACTIVATE = 0x08000000;
-        public const int WM_CLIPBOARDUPDATE = 0x031D, WM_HOTKEY = 0x0312;
+        public const long WS_CAPTION = 0x00C00000, WS_EX_TOOLWINDOW = 0x80, WS_EX_NOACTIVATE = 0x08000000, WS_EX_TRANSPARENT = 0x20;
+        public const int WM_CLIPBOARDUPDATE = 0x031D, WM_HOTKEY = 0x0312, WM_DISPLAYCHANGE = 0x007E, WM_SETTINGCHANGE = 0x001A, SPI_SETWORKAREA = 0x002F;
+        public const int SPI_GETCLIENTAREAANIMATION = 0x1042, SPI_SETCLIENTAREAANIMATION = 0x1043;   // «Эффекты анимации» Windows
+        public const uint SND_ASYNC = 0x0001, SND_NODEFAULT = 0x0002, SND_ALIAS = 0x00010000, SND_SYSTEM = 0x00200000;
+
+        // «Эффекты анимации» в Windows (Параметры → Специальные возможности → Визуальные эффекты). Спрашиваем саму Windows:
+        // SystemParameters в WPF помнит прежнее значение, пока не обработает своё сообщение о смене
+        public static bool WindowsAnimations()
+        {
+            try { int on = 1; if (SystemParametersInfo(SPI_GETCLIENTAREAANIMATION, 0, ref on, 0)) return on != 0; } catch { }
+            return SystemParameters.ClientAreaAnimation;
+        }
+
+        // Режим экономии энергии (на ноутбуке — «Экономия заряда»): Windows сама убирает при нём прозрачность и лишнее движение
+        public static bool EnergySaver()
+        {
+            try { SYSTEM_POWER_STATUS s; return GetSystemPowerStatus(out s) && s.SystemStatusFlag == 1; } catch { return false; }
+        }
         public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
 
         public static void Key(byte vk, bool up) { keybd_event(vk, 0, up ? 2u : 0u, UIntPtr.Zero); }
@@ -232,8 +252,48 @@ namespace Kapsula
     {
         [PreserveSig] int SetMasterVolume(float level, ref Guid context);
         [PreserveSig] int GetMasterVolume(out float level);
-        [PreserveSig] int SetMute(bool mute, ref Guid context);
-        [PreserveSig] int GetMute(out bool mute);
+        [PreserveSig] int SetMute([MarshalAs(UnmanagedType.Bool)] bool mute, ref Guid context);   // BOOL в 4 байта, а не VARIANT_BOOL
+        [PreserveSig] int GetMute([MarshalAs(UnmanagedType.Bool)] out bool mute);
+    }
+
+    // Звук одной программы в микшере на «Главной»: все её потоки на устройстве вывода по умолчанию. У браузера их
+    // несколько (вкладки, звуковой процесс), у программ на WebView2 звучит дочерний msedgewebview2 — всё это одна строка.
+    class AppSound
+    {
+        public uint Pid;               // процесс программы, к которому отнесены её потоки (AppVolume.GroupPid)
+        public string Process = "";    // имя exe без «.exe»
+        public double Volume = -1;     // громкость 0…1 — самая громкая из её потоков; -1 — не прочиталась
+        public bool Muted = true;      // «без звука» — только если выключены все её потоки
+        public double Peak;            // громкость звука прямо сейчас, 0…1
+        public readonly List<ISimpleAudioVolume> Vols = new List<ISimpleAudioVolume>();
+
+        // Одна громкость на все потоки программы; true — хоть один поток её принял
+        public bool SetVolume(double level)
+        {
+            bool any = false;
+            Guid g = Guid.Empty;
+            float f = (float)Math.Max(0, Math.Min(1, level));
+            foreach (var v in Vols) { try { if (v.SetMasterVolume(f, ref g) == 0) any = true; } catch { } }
+            if (any) Volume = f;
+            return any;
+        }
+
+        public bool SetMuted(bool on)
+        {
+            bool any = false;
+            Guid g = Guid.Empty;
+            foreach (var v in Vols) { try { if (v.SetMute(on, ref g) == 0) any = true; } catch { } }
+            if (any) Muted = on;
+            return any;
+        }
+
+        // Потоки больше не нужны (микшер взял свежие или закрылся) — отпускаем их сразу, а не когда дойдёт сборщик мусора.
+        // Тот же поток в свежем списке не пропадает: каждое получение потока из Windows держит его отдельно
+        public void Release()
+        {
+            foreach (var v in Vols) Shell.Release(v);
+            Vols.Clear();
+        }
     }
 
     static class AppVolume
@@ -427,6 +487,114 @@ namespace Kapsula
             }
             catch { }
             return found;
+        }
+
+        // Процессы оболочки Windows: WebView2, который открыли они, — не часть «программы» для микшера
+        static readonly string[] Hosts = { "explorer", "svchost", "sihost", "runtimebroker", "dllhost", "taskhostw", "services", "wininit", "winlogon", "smss", "csrss" };
+
+        // Относится ли звук дочернего процесса к родителю: процессы браузера и Discord с тем же именем — к главному,
+        // встроенный браузер Steam (steamwebhelper) — к Steam, msedgewebview2 — к программе, которая его открыла
+        // (Cider, Teams), а не к оболочке Windows
+        public static bool JoinsParent(string child, string parent)
+        {
+            string c = (child ?? "").ToLowerInvariant(), p = (parent ?? "").ToLowerInvariant();
+            if (c.Length == 0 || p.Length == 0) return false;
+            if (c == p || c == p + "webhelper") return true;
+            return c == "msedgewebview2" && Array.IndexOf(Hosts, p) < 0;
+        }
+
+        // К какому процессу отнести звук процесса pid: поднимаемся по родителям, пока они — та же программа (JoinsParent).
+        // procs — номер → (номер родителя, имя), как из Snapshot. Не больше восьми шагов: номера процессов переиспользуются,
+        // и цепочка родителей может замкнуться
+        public static uint GroupPid(uint pid, Dictionary<uint, KeyValuePair<uint, string>> procs)
+        {
+            uint cur = pid;
+            for (int depth = 0; depth < 8; depth++)
+            {
+                KeyValuePair<uint, string> me, up;
+                if (!procs.TryGetValue(cur, out me) || me.Key == 0 || me.Key == cur || !procs.TryGetValue(me.Key, out up)) break;
+                if (!JoinsParent(me.Value, up.Value)) break;
+                cur = me.Key;
+            }
+            return cur;
+        }
+
+        static readonly uint selfPid = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+
+        // Снимок процессов для микшера: он опрашивает программы раз в секунду, а снимок нужен реже — раз в 4 секунды
+        // и сразу, когда звучит процесс, которого в снимке ещё нет (только что запустился). pid — процесс потока;
+        // snapped — свежий снимок в этом опросе уже брали: второй раз подряд он ничего нового не скажет
+        static Dictionary<uint, KeyValuePair<uint, string>> mixerProcs;
+        static int mixerProcsAt;
+
+        static Dictionary<uint, KeyValuePair<uint, string>> MixerProcs(uint pid, ref bool snapped)
+        {
+            int now = Environment.TickCount, age = unchecked(now - mixerProcsAt);
+            if (!snapped && (mixerProcs == null || age < 0 || age > 4000 || !mixerProcs.ContainsKey(pid))) { mixerProcs = Snapshot(); mixerProcsAt = now; snapped = true; }
+            return mixerProcs;
+        }
+
+        // Все программы со звуком на устройстве вывода по умолчанию, как в «Микшере громкости» Windows: потоки склеены
+        // по процессу программы (GroupPid). Без «Системных звуков», без самой kapsula.txt и без закрытых потоков.
+        // Всё, что не ушло в список, отпускается сразу; потоки из списка отпускает тот, кто его взял (AppSound.Release)
+        public static List<AppSound> Sessions()
+        {
+            var res = new List<AppSound>();
+            var byPid = new Dictionary<uint, AppSound>();
+            Dictionary<uint, KeyValuePair<uint, string>> procs = null;
+            bool snapped = false;
+            object en = null, dev = null, mgr = null, list = null;
+            try
+            {
+                var enumerator = (IMMDeviceEnumerator)(new MMDeviceEnumeratorCom());
+                en = enumerator;
+                IMMDevice device;
+                if (enumerator.GetDefaultAudioEndpoint(0, 1, out device) != 0 || device == null) return res;
+                dev = device;
+                Guid iid = typeof(IAudioSessionManager2).GUID;
+                object o;
+                if (device.Activate(ref iid, 23, IntPtr.Zero, out o) != 0 || o == null) return res;
+                mgr = o;
+                IAudioSessionEnumerator sessions; int n;
+                if (((IAudioSessionManager2)o).GetSessionEnumerator(out sessions) != 0 || sessions == null) return res;
+                list = sessions;
+                if (sessions.GetCount(out n) != 0) return res;
+                for (int i = 0; i < n; i++)
+                {
+                    object s;
+                    if (sessions.GetSession(i, out s) != 0 || s == null) continue;
+                    bool kept = false;
+                    try
+                    {
+                        var c2 = s as IAudioSessionControl2;
+                        var vol = s as ISimpleAudioVolume;
+                        int st; uint pid;
+                        // состояние 2 — поток закрыт (программа ушла); номер процесса 0 — «Системные звуки»
+                        if (c2 == null || vol == null || c2.GetState(out st) != 0 || st == 2 || c2.GetProcessId(out pid) != 0 || pid == 0) continue;
+                        if (procs == null || !procs.ContainsKey(pid)) procs = MixerProcs(pid, ref snapped);
+                        uint root = GroupPid(pid, procs);
+                        KeyValuePair<uint, string> info;
+                        if (pid == selfPid || root == selfPid || !procs.TryGetValue(root, out info)) continue;   // свой звук и процессы, которых уже нет
+                        AppSound a;
+                        if (!byPid.TryGetValue(root, out a)) { a = new AppSound { Pid = root, Process = info.Value }; byPid[root] = a; res.Add(a); }
+                        a.Vols.Add(vol);
+                        kept = true;
+                        float f; bool m;
+                        if (vol.GetMasterVolume(out f) == 0 && f > a.Volume) a.Volume = f;
+                        if (vol.GetMute(out m) != 0 || !m) a.Muted = false;
+                        if (st == 1)
+                        {
+                            float pk;
+                            var meter = s as IAudioMeterInformation;
+                            if (meter != null && meter.GetPeakValue(out pk) == 0 && pk > a.Peak) a.Peak = pk;
+                        }
+                    }
+                    finally { if (!kept) Shell.Release(s); }
+                }
+            }
+            catch { }
+            finally { Shell.Release(list); Shell.Release(mgr); Shell.Release(dev); Shell.Release(en); }
+            return res;
         }
 
         // Громкость плеера от 0 до 1; -1 — у этого плеера нет своего звука в микшере

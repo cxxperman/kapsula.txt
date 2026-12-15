@@ -338,8 +338,7 @@ namespace Kapsula
 
         // Посмотреть в сторону: −1 влево, 1 вправо, 0 прямо — на ms миллисекунд (в спокойном настроении)
         public void Glance(int dir, int ms) { lookDir = Math.Max(-1, Math.Min(1, dir)); lookAt = Environment.TickCount + ms; }
-        public string Prop = "";        // значок рядом со зверьком в спокойном состоянии: зонтик, снежинка…
-        public Brush PropBrush;
+        public string Prop = "";        // значок рядом со зверьком в спокойном состоянии: зонтик, снежинка… (серым)
         public string Sky = "";         // небо у зверька погоды (☂, ❄, ☀…): сам значок не рисуется, по нему выбираются сценки
 
         void Face(int kind, string sign, Brush signBrush)
@@ -359,7 +358,7 @@ namespace Kapsula
             }
             mark.Foreground = signBrush ?? Grey;
         }
-        static readonly FontFamily IconFont = new FontFamily("Segoe MDL2 Assets");
+        static readonly FontFamily IconFont = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets");   // на Windows 10 — Segoe MDL2 Assets
         public const string PhoneSign = "";   // телефонная трубка — зверёк несёт входящий звонок
         public const string BellSign = "";   // колокольчик — зверёк несёт напоминание
         public const string BudsSign = "";   // наушники — зверёк несёт их на карточку подключения
@@ -454,7 +453,7 @@ namespace Kapsula
             switch (e)
             {
                 case "look":     // огляделся: влево, вправо, прямо
-                    Face(0, Prop, PropBrush); LookEyes(p < 0.33 ? -1 : p < 0.66 ? 1 : 0, 0); break;
+                    Face(0, Prop, null); LookEyes(p < 0.33 ? -1 : p < 0.66 ? 1 : 0, 0); break;
                 case "stretch":  // потянулся вверх
                     Face(4, "", null); squash.ScaleY = 1 + 0.18 * bell; squash.ScaleX = 1 - 0.08 * bell; break;
                 case "yawn":     // зевнул
@@ -614,7 +613,7 @@ namespace Kapsula
                 case "sunbathe": // загорает
                     Face(4, "☀", Yellow); squash.ScaleY = 1 - 0.05 * bell; break;
                 case "tap":      // постукивает ногой — ждёт
-                    Face(0, Prop, PropBrush); shift.Y = -Math.Abs(Math.Sin(p * Math.PI * 6)) * px * 0.5; break;
+                    Face(0, Prop, null); shift.Y = -Math.Abs(Math.Sin(p * Math.PI * 6)) * px * 0.5; break;
                 case "check":    // поглядывает на таймер
                     Face(0, "?", Grey); LookEyes(-1, 0); break;
                 case "tinker":   // в настройках подкручивает шестерёнку: глаза вниз, покачивается в такт
@@ -773,8 +772,8 @@ namespace Kapsula
                     if (blinkAt == 0) blinkAt = now + 2000 + rnd.Next(3500);
                     if (unchecked(now - blinkAt) >= 0) { blinkUntil = now + 140; blinkAt = now + 2200 + rnd.Next(4200); }
                     if (lookAt == 0 || unchecked(now - lookAt) >= 0) { lookDir = rnd.Next(3) - 1; lookAt = now + 1400 + rnd.Next(2600); }
-                    if (blinkUntil != 0 && unchecked(now - blinkUntil) < 0) { Face(4, Prop, PropBrush); break; }   // ноль — ещё не моргал (через 25 дней работы Windows разность с ним отрицательна)
-                    Face(0, Prop, PropBrush);
+                    if (blinkUntil != 0 && unchecked(now - blinkUntil) < 0) { Face(4, Prop, null); break; }   // ноль — ещё не моргал (через 25 дней работы Windows разность с ним отрицательна)
+                    Face(0, Prop, null);
                     foreach (Rectangle r in eyes[0])
                     {
                         double[] home = (double[])r.Tag;

@@ -108,23 +108,75 @@ namespace Kapsula
             stripText.Text = "ЦП " + Math.Round(oCpu * 100).ToString().PadLeft(2) + "%  ·  " + (gpuLoad >= 0 ? "ГП " + gpuLoad.ToString().PadLeft(2) + "%  ·  " : "") + "ОЗУ " + m.dwMemoryLoad + "%  ·  " + DateTime.Now.ToString("H:mm");
         }
 
-        // Загрузка видеокарты: сумма 3D-движков по счётчикам «GPU Engine» (как в Диспетчере задач)
+        // Загрузка видеокарты: сумма 3D-движков по счётчикам «GPU Engine» (как в Диспетчере задач). За замер — один снимок
+        // всей категории (ReadCategory) и разница с прошлым снимком по каждому движку. Без паузы и без счётчика на движок:
+        // движков у Windows сотни (по каждому процессу), а каждый счётчик перечитывал бы всю категорию заново.
+        // Полоса в игре (раз в секунду) и «Система» (раз в две) делят один замер: чаще раза в полторы секунды не меряем.
+        // Сравнить не с чем (первый замер или прошлый снимок старше 5 секунд — средняя за долгий перерыв устарела) — второй
+        // снимок через GpuFirstMs, и число готово сразу, а не со следующим замером. Пауза — только у такого замера
         static PerformanceCounterCategory gpuCat;
+        static Dictionary<string, CounterSample> gpuPrev;
+        static int gpuPrevAt, gpuLast = -1;
+        static readonly object gpuLock = new object();
+        const int GpuShareMs = 1500, GpuStaleMs = 5000, GpuFirstMs = 300;
+
         static int GpuLoad()
         {
-            if (gpuCat == null) gpuCat = new PerformanceCounterCategory("GPU Engine");
+            lock (gpuLock)
+            {
+                int now = Environment.TickCount;
+                int since = gpuPrevAt == 0 ? -1 : unchecked(now - gpuPrevAt);
+                if (since >= 0 && since < GpuShareMs) return gpuLast;
+                if (gpuCat == null) gpuCat = new PerformanceCounterCategory("GPU Engine");
+                Dictionary<string, CounterSample> cur = GpuRead();
+                if (!GpuPrevFresh(gpuPrev != null, since))
+                {
+                    gpuPrev = cur;
+                    Thread.Sleep(GpuFirstMs);   // мы в пуле потоков: интерфейс паузу не ждёт
+                    cur = GpuRead();
+                    now = Environment.TickCount;
+                }
+                gpuLast = GpuSum(gpuPrev, cur);
+                gpuPrev = cur; gpuPrevAt = now | 1;
+                return gpuLast;
+            }
+        }
+
+        // Один снимок категории «GPU Engine»: счётчики 3D-движков по имени экземпляра
+        static Dictionary<string, CounterSample> GpuRead()
+        {
+            var cur = new Dictionary<string, CounterSample>();
+            InstanceDataCollection col = gpuCat.ReadCategory()["Utilization Percentage"];
+            if (col != null)
+                foreach (InstanceData d in col.Values)
+                    if (d.InstanceName.EndsWith("engtype_3D", StringComparison.Ordinal)) cur[d.InstanceName] = d.Sample;
+            return cur;
+        }
+
+        // Годится ли прошлый снимок для разницы: он есть и снят меньше GpuStaleMs назад (since — сколько прошло; −1 — не снимали)
+        public static bool GpuPrevFresh(bool hasPrev, int since)
+        {
+            return hasPrev && since >= 0 && since < GpuStaleMs;
+        }
+
+        // Сумма загрузки движков между двумя снимками, в процентах и не больше 100. Движок без пары (процесс появился
+        // или закрылся между снимками) пропускается
+        public static int GpuSum(Dictionary<string, CounterSample> prev, Dictionary<string, CounterSample> cur)
+        {
             double sum = 0;
-            var counters = new List<PerformanceCounter>();
-            foreach (string inst in gpuCat.GetInstanceNames())
-                if (inst.EndsWith("engtype_3D")) counters.Add(new PerformanceCounter("GPU Engine", "Utilization Percentage", inst, true));
-            foreach (var c in counters) c.NextValue();
-            Thread.Sleep(400);
-            foreach (var c in counters) { try { sum += c.NextValue(); } catch { } c.Dispose(); }
-            return (int)Math.Min(100, Math.Round(sum));
+            foreach (var kv in cur)
+            {
+                CounterSample was;
+                if (!prev.TryGetValue(kv.Key, out was)) continue;
+                try { sum += CounterSample.Calculate(was, kv.Value); } catch { }
+            }
+            return (int)Math.Max(0, Math.Min(100, Math.Round(sum)));
         }
 
         // ================================================================ Twitch
         // Чат канала читаем анонимно (как гость «justinfan»): ни входа, ни ключа не нужно, писать в чат нельзя.
+        // Соединение зашифровано (порт 6697, TLS 1.2): по сети не видно, какой канал вы смотрите.
+        const string TwitchHost = "irc.chat.twitch.tv";
         readonly List<string[]> chatMsgs = new List<string[]>();
         string twitchJoined;
 
@@ -145,12 +197,11 @@ namespace Kapsula
             {
                 try
                 {
-                    using (var c = new System.Net.Sockets.TcpClient("irc.chat.twitch.tv", 6667))
-                    using (var s = c.GetStream())
+                    using (var c = new System.Net.Sockets.TcpClient(TwitchHost, 6697))
+                    using (var s = TwitchTls(c))
                     using (var r = new System.IO.StreamReader(s, Encoding.UTF8))
                     using (var w = new System.IO.StreamWriter(s, new UTF8Encoding(false)) { NewLine = "\r\n", AutoFlush = true })
                     {
-                        c.ReceiveTimeout = 360000;
                         w.WriteLine("CAP REQ :twitch.tv/tags");
                         w.WriteLine("PASS SCHMOOPIIE");
                         w.WriteLine("NICK justinfan" + new Random().Next(10000, 99999));
@@ -178,6 +229,17 @@ namespace Kapsula
                 catch { }
                 for (int i = 0; i < 20 && twitchJoined == ch; i++) Thread.Sleep(500);   // переподключение через 10 секунд
             }
+        }
+
+        // Зашифрованное соединение с чатом, уже после рукопожатия. TLS 1.2 — явно: Kapsula собрана без версии .NET,
+        // и без этого Windows предложила бы только старые протоколы
+        static System.Net.Security.SslStream TwitchTls(System.Net.Sockets.TcpClient c)
+        {
+            c.ReceiveTimeout = 360000; c.SendTimeout = 30000;
+            var s = new System.Net.Security.SslStream(c.GetStream());
+            try { s.AuthenticateAsClient(TwitchHost, null, (System.Security.Authentication.SslProtocols)3072, false); }
+            catch { s.Dispose(); throw; }
+            return s;
         }
 
         static string TagValue(string tags, string key)

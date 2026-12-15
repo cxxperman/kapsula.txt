@@ -25,6 +25,16 @@ namespace Kapsula
         static void Main(string[] args)
         {
             WebFiles.Hook();   // библиотеки встроенного браузера лежат внутри exe
+            // TLS 1.2 — один раз на весь процесс, до всех ключей и запросов. Kapsula.exe собирается без указания версии .NET,
+            // и без этой строки разрешены только SSL3 и TLS 1.0: запрос, который не включил TLS 1.2 сам (обложки iTunes),
+            // работал бы, только если раньше успел кто-то другой. Прежние присваивания в модулях ставят то же самое
+            System.Net.ServicePointManager.SecurityProtocol = (System.Net.SecurityProtocolType)3072;
+            // Падение в фоновом потоке закрывает программу — пусть хотя бы останется запись в журнале
+            AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs e)
+            {
+                Exception ex = e.ExceptionObject as Exception ?? new Exception(Convert.ToString(e.ExceptionObject));
+                Store.LogError("падение", ex);
+            };
             // запись сцен для README (Scenes.cs): настройки — только во временной папке, настоящие не трогаются
             if (Array.IndexOf(args, "--record") >= 0 && Environment.GetEnvironmentVariable("KAPSULA_TEST_STORE") == null) { Environment.Exit(GifScenes.Relaunch(args)); return; }
             // установка и удаление драйвера камеры: этот процесс запущен с правами администратора
@@ -36,7 +46,8 @@ namespace Kapsula
                 sa.Run();
                 return;
             }
-            if (args.Length == 2 && args[0] == "--qwenengines") { var o = new System.Text.StringBuilder(); o.AppendLine("wanted " + QwenLocal.WantedEngine()); foreach (string k in new string[] { "vulkan", "cuda-12", "cuda-13" }) { string u, r; try { System.Net.ServicePointManager.SecurityProtocol = (System.Net.SecurityProtocolType)3072; QwenLocal.FindEngine(k, out u, out r); o.AppendLine(k + ": " + u + " | " + r); } catch (Exception ex) { o.AppendLine(k + ": " + ex.Message); } } System.IO.File.WriteAllText(args[1], o.ToString()); return; }
+            // поднять версию llama.cpp для Qwen: свежий выпуск, его архивы и суммы — перенести в LocalAi.cs (LlamaTag, EngineFiles)
+            if (args.Length == 2 && args[0] == "--qwenengines") { var o = new System.Text.StringBuilder(); o.AppendLine("wanted " + QwenLocal.WantedEngine() + ", pinned " + QwenLocal.LlamaTag); foreach (string k in new string[] { "vulkan", "cuda-12", "cuda-13" }) { string t, u, s, r, rs; try { QwenLocal.LatestEngine(k, out t, out u, out s, out r, out rs); o.AppendLine(k + ": " + t + "\r\n  " + u + "\r\n  " + s + (r != null ? "\r\n  " + r + "\r\n  " + rs : "")); } catch (Exception ex) { o.AppendLine(k + ": " + ex.Message); } } System.IO.File.WriteAllText(args[1], o.ToString()); return; }
             if (args.Length == 3 && args[0] == "--weathertest") { Store.Load(); System.IO.File.WriteAllText(args[2], Weather.Test(args[1])); return; }
             if (args.Length == 3 && args[0] == "--spectest")
             {
@@ -66,20 +77,74 @@ namespace Kapsula
                 return;
             }
             if (args.Length == 2 && args[0] == "--camsetup") { Environment.Exit(PhoneCam.RunSetup(args[1] == "install")); return; }
+            // «Отправить → Полка kapsula.txt» из Проводника: в аргументах только пути. Работающая копия (любой версии с полкой
+            // из «Отправить») кладёт их на полку (ShelfSend.cs), а этот запуск сразу выходит. Работающей нет — запускаемся сами
+            // и кладём файлы после старта.
+            // Проверочный запуск без своей копии рядом сам не запускается: он только передаёт
+            List<string> sendFiles = ShelfSend.Paths(args);
+            if (sendFiles != null && (ShelfSend.Deliver(sendFiles) || Store.Test)) return;
             bool created = true;
             Mutex mutex = null;
             // Проверочные снимки (--capturable): пробная копия работает рядом с основной и никого не закрывает.
             // Основная скрыта от снимков экрана, так что в кадр попадает только пробная.
             bool sideBySide = Array.IndexOf(args, "--capturable") >= 0 || Array.IndexOf(args, "--record") >= 0;
-            if (!sideBySide) mutex = new Mutex(true, "Kapsula_single_instance", out created);
+            if (!sideBySide)
+            {
+                // Работающая копия запущена с правами администратора, а эта — нет: такой мьютекс открыть нельзя
+                // (UnauthorizedAccessException). Копия уже есть, но ни дождаться её мьютекса, ни закрыть её эта не может
+                try { mutex = new Mutex(true, "Kapsula_single_instance", out created); }
+                catch (UnauthorizedAccessException) { created = false; mutex = null; }
+            }
             if (!created)
             {
-                // «--wait» передаёт сама Kapsula при перезапуске после обновления: ждём, пока прежняя копия закроется.
-                // Уже работает другая копия. Если она старее — это прошлая версия из другой папки: закрываем её и запускаемся сами.
-                bool waitArg = Array.IndexOf(args, "--wait") >= 0;
-                if (!waitArg && !Takeover.CloseOlder()) return;
-                try { if (!mutex.WaitOne(10000)) return; }
-                catch (AbandonedMutexException) { }
+                // Файлы из «Отправить», а работающая копия их пока не взяла: она ещё запускается — ждём её окно до трёх
+                // секунд. Из-за файлов никого не закрываем и не перезапускаем. Прежняя копия за это время закрылась
+                // (мьютекс освободился) — запускаемся сами, файлы лягут на полку после старта. Не взяла и не закрылась
+                // (зависла или это старая версия без полки из «Отправить») — говорим об этом, а не теряем файлы молча
+                if (sendFiles != null)
+                {
+                    bool freed = false;
+                    for (int t = 0; t < 10 && !freed; t++)
+                    {
+                        Thread.Sleep(300);
+                        if (ShelfSend.Deliver(sendFiles)) return;
+                        if (mutex != null)
+                        {
+                            try { freed = mutex.WaitOne(0); }
+                            catch (AbandonedMutexException) { freed = true; }   // прежнюю копию закрыли без выхода — мьютекс всё равно наш
+                        }
+                    }
+                    if (!freed)
+                    {
+                        Store.LogNote("полка", "файлы из «Отправить» не переданы: работающая kapsula.txt не отвечает или в ней нет полки из «Отправить»");
+                        MessageBox.Show("Не удалось положить файлы на полку: kapsula.txt пока не отвечает. Попробуйте ещё раз через минуту.", "kapsula.txt", MessageBoxButton.OK, MessageBoxImage.Warning);
+                        return;
+                    }
+                }
+                else if (mutex == null)
+                {
+                    Store.LogNote("запуск", "kapsula.txt уже работает с правами администратора — эта копия без них не может её закрыть и не запускается");
+                    return;
+                }
+                else
+                {
+                    // «--wait» передаёт сама Kapsula при перезапуске после обновления: ждём, пока прежняя копия закроется.
+                    // Уже работает другая копия. Если она старее — это прошлая версия из другой папки: закрываем её и запускаемся сами.
+                    bool waitArg = Array.IndexOf(args, "--wait") >= 0;
+                    if (!waitArg && !Takeover.CloseOlder()) return;
+                    // После обновления прежняя копия закрывается сама, и это бывает небыстро — ждём до минуты. Не дождались —
+                    // запись в журнале, а не молчаливый выход
+                    int waitMs = waitArg ? 60000 : 10000;
+                    try
+                    {
+                        if (!mutex.WaitOne(waitMs))
+                        {
+                            Store.LogError("запуск", new Exception((waitArg ? "после обновления прежняя копия" : "прежняя копия") + " не закрылась за " + waitMs / 1000 + " с — эта не запустилась"));
+                            return;
+                        }
+                    }
+                    catch (AbandonedMutexException) { }
+                }
             }
 
             // Анимации WPF по умолчанию идут на 60 кадрах — поднимаем до частоты монитора.
@@ -95,17 +160,21 @@ namespace Kapsula
             app.DispatcherUnhandledException += delegate(object s, DispatcherUnhandledExceptionEventArgs e)
             {
                 e.Handled = true;
-                try { System.IO.File.AppendAllText(System.IO.Path.Combine(Store.Dir, "error.log"), DateTime.Now + " " + e.Exception + "\r\n"); } catch { }
+                // через общий журнал: та же ошибка из таймера окна (два раза в секунду) пишется раз в час, со счётчиком
+                Store.LogError("окно", e.Exception);
             };
             for (int k = 0; k + 1 < args.Length; k++) { int sn; if (args[k] == "--season" && int.TryParse(args[k + 1], out sn)) PetView.TestSeason = sn; }   // до создания окна: зверьки одеваются при постройке
             var w = new IslandWindow();
             bool plain = true;   // обычный запуск, без проверочных ключей — только тогда ищем обновления
-            bool updated = false; // нас только что перезапустило автообновление
+            // запуск из «Отправить» — обычный запуск: пути не ключи, файлы лягут на полку, когда окно будет готово
+            if (sendFiles != null) { w.PendingShelf = sendFiles; args = new string[0]; }
             for (int i = 0; i < args.Length; i++)
             {
                 double y; int n;
                 if (args[i] == "--updatefeed" && i + 1 < args.Length) { Updater.FeedOverride = args[i + 1]; i++; continue; }
-                if (args[i] == "--updated") { updated = true; continue; }
+                // нас перезапустило автообновление: «Что нового» сверяет версии само (IslandWindow.StartNews) — обновление мог
+                // поставить и core.txt, без этого ключа
+                if (args[i] == "--updated") continue;
                 if (args[i] == "--noapi") { Updater.SkipApi = true; continue; }
                 if (args[i] != "--wait") plain = false;
                 if (args[i] == "--capturable") w.Capturable = true;
@@ -145,6 +214,7 @@ namespace Kapsula
                 if (args[i] == "--glassdump" && i + 1 < args.Length) { w.GlassOn = true; w.TestGlassDump = args[i + 1]; w.Demo = true; w.ForceOpen = 0; }
                 if (args[i] == "--slidetest") { w.TestSlide = true; w.Demo = true; w.ForceOpen = 0; }
                 if (args[i] == "--welcome") { w.TestWelcome = true; w.ForceOpen = -3; }
+                if (args[i] == "--newstest") { w.TestNews = true; w.ForceOpen = -3; }   // карточка «Что нового» без обновления
                 if (args[i] == "--homeclips") { w.TestHomeClips = true; w.ApplyHomeLayout(); }
                 if (args[i] == "--hideapps" && i + 1 < args.Length) w.TestHideApps = args[i + 1];
                 if (args[i] == "--democard" && i + 1 < args.Length) { w.TestCard = true; w.TestDemoCard = args[i + 1]; w.ForceOpen = -3; }
@@ -186,12 +256,6 @@ namespace Kapsula
             if (plain || CoreHub.TestPort > 0) CoreHub.Start(w);
             // Моды Windhawk в explorer (Explorer.cs). В проверочных запусках — только со своими именами (KAPSULA_TEST_BRIDGE)
             if (plain || ExplorerBridge.Suffix != null) w.ExplorerStart();
-            if (updated)
-            {
-                var hello = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1800) };
-                hello.Tick += delegate { hello.Stop(); w.NotifyUpdated(); };
-                hello.Start();
-            }
             app.Run();
             GC.KeepAlive(mutex);
         }

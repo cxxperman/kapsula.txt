@@ -11,6 +11,7 @@
 // чтобы проверочная копия не пересекалась с настоящей kapsula.txt.
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO.MemoryMappedFiles;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
@@ -103,6 +104,38 @@ namespace Kapsula
         // Окно-приёмник нужно, только пока kapsula.txt готова и настройка explorerStart не выключена
         public static bool BridgeWanted(string storeValue, bool ready) { return ready && storeValue != "0"; }
 
+        // ---- моды в настройках: в каталоге Windhawk их пока нет, кнопка в строке ведёт к исходнику на GitHub
+        public const string StartModId = "devtxt-kapsula-start", BadgesModId = "devtxt-kapsula-badges";
+        public static string ModUrl(string id) { return "https://github.com/" + Updater.Repo + "/blob/main/mods/" + id + ".wh.cpp"; }
+
+        // На связи ли мод «Пуска». Он пишет только по нажатию Win или кнопки «Пуск», поэтому знаем лишь, когда он
+        // откликался: в этом запуске — точное время (LastHeard), в прошлых — день, ключ explorerSeen (гггг-ММ-дд, раз в день)
+        public const string SeenKey = "explorerSeen";
+        public static DateTime LastHeard = DateTime.MinValue;
+
+        static void Heard(DateTime now)
+        {
+            LastHeard = now;
+            Store.Set(SeenKey, now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+        }
+
+        // Строка состояния мода «Пуска» под описанием в настройках; пусто — не показывать. on — explorerStart включена,
+        // heard — отклик в этом запуске (MinValue — не было), seen — значение explorerSeen
+        public static string StartStatus(bool on, DateTime heard, string seen, DateTime now)
+        {
+            if (!on) return "";
+            var ru = CultureInfo.GetCultureInfo("ru-RU");
+            if (heard != DateTime.MinValue)
+                return "Мод на связи — откликнулся " + (heard.Date == now.Date ? "" : heard.ToString("d MMMM", ru) + " ") + "в " + heard.ToString("H:mm", ru) + ".";
+            DateTime day;
+            if (DateTime.TryParseExact(seen ?? "", "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out day) && day <= now.Date)
+            {
+                string when = day == now.Date ? "сегодня" : day == now.Date.AddDays(-1) ? "вчера" : day.ToString("d MMMM", ru) + (day.Year != now.Year ? " " + day.Year : "");
+                return "Мод откликался " + when + ". Нажмите Win, чтобы проверить.";
+            }
+            return "Мод пока не откликался. Нажмите Win: если открылся обычный «Пуск», мода нет или он выключен в Windhawk.";
+        }
+
         // ---- работа
 
         static IslandWindow island;
@@ -190,6 +223,7 @@ namespace Kapsula
                 if (msg == libraryMsg && libraryMsg != 0)
                 {
                     int from = (int)(long)wParam;
+                    try { Heard(DateTime.Now); } catch { }   // мод на связи — для строки в настройках
                     IslandWindow w = island;
                     if (w != null) w.Dispatcher.BeginInvoke(new Action(delegate { w.ExplorerLibrary(from); }));
                     return IntPtr.Zero;

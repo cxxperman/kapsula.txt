@@ -241,7 +241,7 @@ namespace Kapsula
         // Плитка: значок в кружке и подпись. Включённая — кружок заливается цветом, сама плитка остаётся тёмной.
         public Tile(string glyph, string label, Action click)
         {
-            Glyph = new TextBlock { Text = glyph, FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 15, Foreground = Light, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            Glyph = new TextBlock { Text = glyph, FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 15, Foreground = Light, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
             badge = new Border { Width = 32, Height = 32, CornerRadius = new CornerRadius(16), Background = Badge, Child = Glyph, HorizontalAlignment = HorizontalAlignment.Center };
             Label = new TextBlock { Text = label, FontSize = 11.5, Foreground = Light, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 6, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis };
             var sp = new StackPanel { VerticalAlignment = VerticalAlignment.Center };

@@ -17,6 +17,8 @@ using System.Windows.Shapes;
 using System.Windows.Threading;
 using WF = System.Windows.Forms;
 using Windows.Media.Control;
+using AutomationProperties = System.Windows.Automation.AutomationProperties;
+using AutomationControlType = System.Windows.Automation.Peers.AutomationControlType;
 
 namespace Kapsula
 {
@@ -159,8 +161,9 @@ namespace Kapsula
                 new string[] { "E721", "Строка команд", "Запуск программ, поиск файлов, калькулятор, таймеры. Открывается сочетанием клавиш: " + island.HotkeyText("cmd") + "." },
                 new string[] { "E8D6", "Музыка", "Включите что-нибудь в плеере или браузере — капсула покажет трек, обложку и текст песни." },
                 new string[] { "E722", "Снимки и запись экрана", "Плитки на главной вкладке: область, весь экран, запись, распознавание текста." },
-                new string[] { "E713", "Настройки", "Значок шестерёнки в панели или правый клик по значку kapsula.txt возле часов. Там же — выход." }
+                new string[] { "E713", "Настройки", SettingsTip(CoreHub.HideOwnTray) }
             };
+            TextBlock trayTip = null;   // совет «Настройки»: о выходе — там, где он сейчас на самом деле
             // у каждой подсказки — белый значок на цветном скруглённом квадрате, как у разделов настроек
             Color[] tipTints = { Tokens.Palette.Blue, Color.FromRgb(0x8E, 0x8E, 0x93), Tokens.Palette.Pink, Tokens.Palette.Orange, Color.FromRgb(0x63, 0x66, 0xF1) };
             int tipN = 0;
@@ -178,7 +181,9 @@ namespace Kapsula
                 });
                 var texts = new StackPanel();
                 texts.Children.Add(new TextBlock { Text = t[1], Foreground = Txt, FontSize = 13.5, FontWeight = FontWeights.SemiBold });
-                texts.Children.Add(new TextBlock { Text = t[2], Foreground = Sub, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 3, 0, 0) });
+                var desc = new TextBlock { Text = t[2], Foreground = Sub, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 3, 0, 0) };
+                if (t[0] == "E713") trayTip = desc;
+                texts.Children.Add(desc);
                 Grid.SetColumn(texts, 1); row.Children.Add(texts);
                 sp.Children.Add(new Border { Background = new SolidColorBrush(Color.FromArgb(0xC8, 0x1F, 0x1F, 0x23)), BorderBrush = new SolidColorBrush(Color.FromArgb(0x17, 0xFF, 0xFF, 0xFF)), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(4), Padding = new Thickness(14, 11, 14, 12), Margin = new Thickness(0, 0, 0, 8), Child = row });
             }
@@ -188,15 +193,38 @@ namespace Kapsula
             buttons.Children.Add(Button("Понятно", true, delegate { Close(); }));
             sp.Children.Add(buttons);
             Content = sp;
+            // значок у часов перешёл к core.txt или вернулся (связь с хабом появилась уже после показа) — раз в секунду
+            // совет встаёт так, как сейчас, как и строки окна настроек
+            var trayCheck = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+            trayCheck.Tick += delegate { string tip = SettingsTip(CoreHub.HideOwnTray); if (trayTip != null && trayTip.Text != tip) trayTip.Text = tip; };
+            trayCheck.Start();
+            Closed += delegate { trayCheck.Stop(); };
+            // как у окна-сообщения Windows: Enter — главная кнопка «Понятно», Esc закрывает. Кнопка в фокусе забирает
+            // Enter себе — «Открыть настройки» с клавиатуры открывает настройки
+            KeyDown += delegate(object s, KeyEventArgs e)
+            {
+                if (e.Handled || (e.Key != Key.Enter && e.Key != Key.Escape)) return;
+                e.Handled = true;
+                Close();
+            };
+        }
+
+        // Совет «Настройки»: где они и как выйти. Пока значок у часов держит core.txt, своего значка kapsula.txt нет, и выход —
+        // строка «Выйти из kapsula.txt» в «Общем» (Merged.cs). Условие то же, что у этой строки (CoreHub.HideOwnTray): core.txt
+        // установлен, но не запущен или ещё не взял значок — значок kapsula.txt у часов есть, строки нет
+        public static string SettingsTip(bool coreTray)
+        {
+            return coreTray ? "Значок шестерёнки в панели. Выйти из kapsula.txt — в настройках, раздел «Общее»."
+                : "Значок шестерёнки в панели или правый клик по значку kapsula.txt возле часов. Там же — выход.";
         }
 
         static FrameworkElement Button(string text, bool main, Action click)
         {
-            var b = new Border { Background = main ? Sel : ChipBg, CornerRadius = new CornerRadius(4), Padding = new Thickness(18, 7, 18, 8), Margin = new Thickness(8, 0, 0, 0), Cursor = Cursors.Hand,
+            var b = new Pressable { Background = main ? Sel : ChipBg, CornerRadius = new CornerRadius(4), Padding = new Thickness(18, 7, 18, 8), Margin = new Thickness(8, 0, 0, 0),
                 Child = new TextBlock { Text = text, Foreground = main ? new SolidColorBrush(Color.FromArgb(0xE4, 0, 0, 0)) : Txt, FontSize = 14, FontWeight = FontWeights.SemiBold } };
             if (main) b.Background = Glass.Tinted(Tokens.Palette.Brand); else Glass.DarkButton(b);   // как в Windows 11: главная — цветом акцента, остальные — ровная заливка
             Fx.Press(b, 0.95);
-            b.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e) { e.Handled = true; click(); };
+            A11y.Press(b, click);   // Tab, Enter и пробел; мышью — при отпускании
             return b;
         }
     }
@@ -238,6 +266,8 @@ namespace Kapsula
             Colors.Black, Color.FromRgb(0x1C, 0x1C, 0x1E), Color.FromRgb(0x0B, 0x1B, 0x33), Color.FromRgb(0x0C, 0x26, 0x1C),
             Color.FromRgb(0x2A, 0x0E, 0x16), Color.FromRgb(0x1D, 0x12, 0x33), IslandWindow.LightIsland
         };
+        // названия цветов Palette для экранного диктора — по порядку
+        static readonly string[] SwatchNames = { "Чёрный", "Графитовый", "Тёмно-синий", "Тёмно-зелёный", "Бордовый", "Тёмно-фиолетовый", "Светлый" };
         List<Border> swatches = new List<Border>();
 
         public SettingsWindow(IslandWindow owner)
@@ -245,10 +275,13 @@ namespace Kapsula
             island = owner;
             Title = "kapsula.txt — настройки";
             Icon = PetView.WindowIcon();
-            Width = 840; Height = Math.Min(700, SystemParameters.WorkArea.Height - 16);   // на небольших экранах окно не должно уходить за край
+            // окно можно растянуть и развернуть — на большом мониторе раздел виден целиком; уже 840 точек и ниже 520 не
+            // сжимается: строки рассчитаны на эту ширину. На небольших экранах окно не уходит за край (WindowSize)
+            double[] size = WindowSize(SystemParameters.WorkArea.Width, SystemParameters.WorkArea.Height);
+            Width = size[0]; Height = size[1]; MinWidth = size[2]; MinHeight = size[3];
             Background = Bg;
             SourceInitialized += delegate { ApplyMaterial(); };
-            ResizeMode = ResizeMode.CanMinimize;
+            ResizeMode = ResizeMode.CanResize;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             FontFamily = new FontFamily("Segoe UI Variable Display, Segoe UI");
             UseLayoutRounding = true;
@@ -273,7 +306,7 @@ namespace Kapsula
             StackPanel sp = Sec("Общее");
             // Версия и обновление — первой строкой, чтобы не искать
             var checkLabel = new TextBlock { Text = "Проверить обновления", Foreground = OnTxt, FontSize = 14, FontWeight = FontWeights.SemiBold };
-            var checkBtn = new Border { Background = OnBg, CornerRadius = new CornerRadius(4), Padding = new Thickness(14, 6, 14, 7), Cursor = Cursors.Hand, Child = checkLabel };
+            var checkBtn = new Pressable { Background = OnBg, CornerRadius = new CornerRadius(4), Padding = new Thickness(14, 6, 14, 7), Child = checkLabel };
             Glass.DarkButton(checkBtn);
             var verRow = Row("Версия " + Updater.CurrentText, "—", checkBtn, false);
             TextBlock verStatus = ((StackPanel)((Grid)((Border)verRow).Child).Children[0]).Children[1] as TextBlock;
@@ -293,7 +326,7 @@ namespace Kapsula
             statusTimer.Tick += delegate { showStatus(); };
             statusTimer.Start();
             Closed += delegate { statusTimer.Stop(); };
-            checkBtn.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e) { e.Handled = true; if (!Updater.Ready && verStatus != null) verStatus.Text = "Проверяю…"; Updater.CheckNow(); };
+            A11y.Press(checkBtn, delegate { if (!Updater.Ready && verStatus != null) verStatus.Text = "Проверяю…"; Updater.CheckNow(); });
             sp.Children.Add(verRow);
             {
                 // свой стикер: выбор картинки и сброс
@@ -346,6 +379,10 @@ namespace Kapsula
                     PillBtn(DevTxt.CoreApp.Label(CoreHub.Online), !coreHere, delegate { DevTxt.CoreApp.Go(CoreHub.Online, CoreHub.ShowCore); }), false));
             }
 
+            // То же с «Сообщить об ошибке…»: оно есть в меню своего значка у часов и в строке острова (команда «баг»), а пока
+            // значок держит core.txt — здесь. Строка появляется и прячется сама (Merged.Needs)
+            sp.Children.Add(Words(Row("Сообщить об ошибке", "Сведения о версии и последние записи журнала ошибок скопируются, откроется страница на GitHub — вставьте их туда и опишите, что случилось.", PillBtn("Сообщить", false, delegate { island.ReportBug(); }), false), "баг"));
+
             // Пока значок у часов держит core.txt, своего меню с «Выходом» нет, а в меню core.txt выхода для приложений нет:
             // тогда выйти можно здесь, как «Выйти из aura.txt» у aura.txt. Строка появляется и прячется сама (Merged.Needs)
             sp.Children.Add(Row("Выйти из kapsula.txt", "Остров закроется до следующего запуска. Выйти можно и командой «выход» в строке острова.", PillBtn("Выйти", false, delegate { island.Quit(); }), false));
@@ -377,23 +414,28 @@ namespace Kapsula
             }, IslandWindow.FontNames.Length - 1, island.FontChoice), true));   // «Другой…» открывается и повторно; после «Отмены» подсветка — на прежнем шрифте
             QuietLast(sp, "font");
             sp.Children.Add(Row("Ширина капсулы", "Растяните капсулу вширь — например, под вырез вашего монитора или просто для вида. Остров меняется сразу.", SliderCtl(0, 240, 4, island.PillExtraW,
-                delegate(double v) { return v < 1 ? "как есть" : "+" + Math.Round(v); },
+                delegate(double v) { return v < 1 ? "обычная" : "+" + Math.Round(v); },
                 delegate(double v) { island.SetPillSize(v, island.PillH, false); },
                 delegate(double v) { island.SetPillSize(v, island.PillH, true); }), true));
             sp.Children.Add(Row("Высота капсулы", "Капсула повыше — заметнее и удобнее попадать курсором.", SliderCtl(34, 60, 1, island.PillH,
-                delegate(double v) { return Math.Round(v) <= 34 ? "как есть" : "+" + Math.Round(v - 34); },
+                delegate(double v) { return Math.Round(v) <= 34 ? "обычная" : "+" + Math.Round(v - 34); },
                 delegate(double v) { island.SetPillSize(island.PillExtraW, v, false); },
                 delegate(double v) { island.SetPillSize(island.PillExtraW, v, true); }), true));
             sp.Children.Add(Row("Светлая кромка", "Тонкий блик по краю острова — он не сливается с тёмными обоями и окнами.", Toggle(island.RimOn, delegate(bool v) { island.SetFlag("rim", v); }), false));
             sp.Children.Add(Row("Тень под островом", "Мягкая тень: на светлых окнах остров словно парит над ними.", Toggle(island.ShadowOn, delegate(bool v) { island.SetFlag("shadow", v); }), false));
-            sp.Children.Add(Row("Характер анимаций", "Как остров раскрывается и сворачивается. Выберите — остров сразу покажет. «Капля» сначала стекает вниз, потом расплывается вширь. «Меньше движения» — без отскоков и прыжков; включается само, если в Windows выключены анимации.", Chips(IslandWindow.MotionNames, island.MotionStyle, delegate(int i) { island.SetMotion(i); }), true));
+            // характер меняется и не здесь: без своего выбора — вслед за анимациями Windows, или общий «Меньше движения» из
+            // core.txt — подсветка встаёт на то, что есть (раз в секунду, вместе со сводными выборами)
+            Action<int> motionSel;
+            var motionChips = Chips(IslandWindow.MotionNames, island.MotionStyle, delegate(int i) { island.SetMotion(i); }, -1, null, out motionSel);
+            pairSync.Add(delegate { motionSel(island.MotionStyle); });
+            sp.Children.Add(Row("Характер анимаций", "Как остров раскрывается и сворачивается. Выберите — остров сразу покажет. «Капля» сначала стекает вниз, потом расплывается вширь. «Меньше движения» — без отскоков и прыжков; включается само, если в Windows выключены анимации.", motionChips, true));
             QuietLast(sp, "motion");
-            sp.Children.Add(Row("Зверёк в переходах", "Зверёк сам переходит туда, куда вы смотрите: выпрыгивает из капсулы на край панели и сидит, свесив лапки, перескакивает за вкладками, занимает место зверьков погоды, таймера и пустых списков, приносит уведомления — садится на край карточки и отдаёт вам письмо, — качается на жидком крае под музыку. Пока вкладку перестраивают, надевает каску и следит за стройкой. Кликните по нему — подпрыгнет.", Toggle(island.RideOn, delegate(bool v) { island.SetFlag("petRide", v); }), false));
-            sp.Children.Add(Row("Зверёк гуляет по окнам", "Когда остров свёрнут и ничего не происходит, зверёк иногда выпрыгивает из капсулы и садится на верхний край окна, в котором вы работаете: сидит, свесив лапки, прохаживается, засыпает, если вы отошли. Окно двигают — едет с ним. Что-то случилось — возвращается. Сквозь него можно кликать. На развёрнутых окнах, в играх и на весь экран не гуляет. Наведите на эту строку — сядет на окно настроек.", Toggle(island.WalkOn, delegate(bool v) { island.SetFlag("walk", v); }), false));
+            sp.Children.Add(Row("Зверёк в переходах", "Зверёк сам переходит туда, куда вы смотрите: выпрыгивает из капсулы на край панели, перескакивает за вкладками, занимает место зверьков погоды, таймера и пустых списков, приносит уведомления и качается на жидком крае под музыку. Кликните по нему — подпрыгнет.", Toggle(island.RideOn, delegate(bool v) { island.SetFlag("petRide", v); }), false));
+            sp.Children.Add(Row("Зверёк гуляет по окнам", "Когда остров свёрнут и ничего не происходит, зверёк иногда садится на верхний край окна, в котором вы работаете, и едет вместе с ним. Что-то случилось — возвращается. Сквозь него можно кликать. На развёрнутых окнах, в играх и на весь экран не гуляет. Наведите на эту строку — сядет на окно настроек.", Toggle(island.WalkOn, delegate(bool v) { island.SetFlag("walk", v); }), false));
             sp.Children.Add(Row("Блоки по очереди", "Когда открывается панель или вкладка, блоки проявляются один за другим, волной сверху вниз.", Toggle(island.CascadeOn, delegate(bool v) { island.SetFlag("cascade", v); }), false));
             QuietLast(sp, "cascade");
             sp.Children.Add(Row("Секунды в часах", "В капсуле вместо 12:30 будет 12:30:45.", Toggle(island.ShowSeconds, delegate(bool v) { island.SetFlag("seconds", v); }), false));
-            sp.Children.Add(Row("Матовое стекло · бета", "Раскрытая панель и строка команд становятся полупрозрачными, а то, что за ними, размывается. Капсула и карточки остаются чёрными. Функция пробная: на некоторых компьютерах фон может обновляться с задержкой или нагружать систему — тогда выключите. Не работает, если включено «Показывать остров на скриншотах».", Toggle(island.GlassOn, delegate(bool v) { island.SetGlass(v); }), false));
+            sp.Children.Add(Row("Матовое стекло · бета", "Раскрытая панель и строка команд становятся полупрозрачными, фон за ними размывается; капсула и карточки остаются чёрными. На некоторых компьютерах фон обновляется с задержкой или нагружает систему — тогда выключите. Не работает при «Показывать остров на скриншотах», а также когда в Windows выключены эффекты прозрачности или включена экономия энергии.", Toggle(island.GlassOn, delegate(bool v) { island.SetGlass(v); }), false));
             Sec("Поведение").Children.Add(Row("Остров можно отцепить", "Потяните остров за пустое место — он отцепится от верхнего края и останется там, где отпустите; у краёв экрана прилипает. Поднесите к верхнему краю — встанет на место. Если панели не хватает места, остров сам приподнимается, пока она открыта.", Toggle(island.AllowDetach, delegate(bool v) { island.SetFlag("detach", v); }), false));
             Sec("Поведение").Children.Add(Row("Вернуть остров наверх", "Если отцепленный остров мешает или потерялся.", PillBtn("Вернуть наверх", false, delegate { island.Attach(true); }), false));
             Sec("Поведение").Children.Add(Row("Автоскрытие", "Остров уезжает за край и возвращается, когда курсор у верхней кромки экрана или есть что показать.", Toggle(island.AutoHide, delegate(bool v) { island.SetFlag("autoHide", v); }), false));
@@ -404,15 +446,19 @@ namespace Kapsula
             sp.Children.Add(Row("Наряд зверька", "Обновки за привычки: повязка — за 3 перерыва после долгой работы, бабочка — за 10 выполненных задач на «Сегодня», наушники — за 10 часов музыки, корона — за 10 кругов помодоро. Новый наряд приносит карточка. «Сам» — носит последнюю обновку, а пока их нет — сезонный наряд.", OutfitPicker(), true));
             if (island.MonitorCount > 1)
             {
-                var names = new string[island.MonitorCount];
-                for (int i = 0; i < names.Length; i++) names[i] = "Монитор " + (i + 1);
-                Sec("Поведение").Children.Add(Row("Монитор", "На каком экране живёт остров.", Chips(names, Math.Max(0, Math.Min(names.Length - 1, island.MonitorIndex)), delegate(int i) { island.SetMonitor(i); }), true));
+                // последний вариант — «Где активное окно» (Follow.cs): ключ «monitor» = «active», номера мониторов — как раньше
+                int mons = island.MonitorCount;
+                var names = new string[mons + 1];
+                for (int i = 0; i < mons; i++) names[i] = "Монитор " + (i + 1);
+                names[mons] = "Где активное окно";
+                int monSel = island.MonitorIndex == IslandWindow.FollowActive ? mons : Math.Max(0, Math.Min(mons - 1, island.MonitorIndex));
+                Sec("Поведение").Children.Add(Row("Монитор", "На каком экране живёт остров. «Где активное окно» — свёрнутый остров сам переходит на монитор, где вы работаете.", Chips(names, monSel, delegate(int i) { island.SetMonitor(i == mons ? IslandWindow.FollowActive : i); }), true));
             }
 
             // Конструктор вкладок: каждая вкладка острова — сетка блоков, которые перетаскиваются прямо на острове
             sp = Sec("Вкладки");
             sp.Children.Add(Header("Как это работает"));
-            sp.Children.Add(Row("Карандаш в углу панели", "На вкладке нажмите карандаш (справа вверху, рядом с булавкой) — блоки начнут покачиваться. Тащите любой блок мышью: остальные расступятся заранее, а место, куда он встанет, подсветится зелёным (красным — если не помещается). «−» прячет блок, спрятанные возвращаются кнопками снизу, «Как было» — исходная раскладка, Esc или «Готово» — закончить.", new TextBlock(), false));
+            sp.Children.Add(Row("Карандаш в углу панели", "Нажмите карандаш справа вверху вкладки — блоки закачаются. Перетащите блок мышью: зелёным подсветится место, куда он встанет, красным — если не помещается. «−» прячет блок, кнопки снизу возвращают спрятанные, «Как было» — исходная раскладка. Закончить — Esc или «Готово».", new TextBlock(), false));
             sp.Children.Add(Header("Вкладки"));
             foreach (string[] tab in new[] {
                 new[] { "home", "Главная", "Плеер, шесть плиток, громкость и ярлыки." },
@@ -435,6 +481,17 @@ namespace Kapsula
             }
             sp.Children.Add(Header("Главная"));
             sp.Children.Add(Row("Недавно скопированное вместо плеера", "Когда музыка не играет, в блоке плеера — три последние записи из буфера.", Toggle(Store.Get("homeClips") != "0", delegate(bool v) { Store.Set("homeClips", v ? "1" : "0"); island.ApplyHomeLayout(); }), false));
+            // ярлык «Полка kapsula.txt» в папке «Отправить» (ShelfSend.cs) — только по этому переключателю; стоит так, как
+            // есть на самом деле: не получилось создать или убрать — возвращается назад
+            sp.Children.Add(Header("Полка"));
+            Action<bool> stSet = null;
+            var stBtn = ToggleSet(ShelfSend.LinkOn(), delegate(bool v)
+            {
+                string err = ShelfSend.SetLink(v);
+                stSet(ShelfSend.LinkOn());
+                if (err != null) MessageBox.Show(this, err, "kapsula.txt");
+            }, out stSet);
+            sp.Children.Add(Row("Полка в меню «Отправить»", "Выделите файлы в Проводнике, щёлкните правой кнопкой — «Отправить» → «Полка kapsula.txt», и они лягут на полку. В Windows 11 пункт «Отправить» — в «Показать дополнительные параметры».", stBtn, false));
             sp = Sec("Музыка");
             sp.Children.Add(Row("Капсула во время музыки", "Что показывать в свёрнутом виде. «Строка песни» работает, когда для трека нашёлся текст; иначе показывается название.", Chips(new string[] { "Часы и погода", "Название", "Строка песни", "Полоса трека" }, island.PillMode, delegate(int i) { island.SetPillMode(i); }), true));
             sp.Children.Add(Row("Плеер на «Главной»", "«Компактный» — обложка слева. «Крупная обложка» — обложка по центру, название под ней. «В цвет обложки» — весь плеер залит её цветом. «Мягкое зеркало» — обложка по центру, а за ней она же, сильно размытая.", Chips(new string[] { "Компактный", "Крупная обложка", "В цвет обложки", "Мягкое зеркало" }, island.PlayerStyle, delegate(int i) { island.SetPlayerStyle(i); }), true));
@@ -450,10 +507,11 @@ namespace Kapsula
             for (int i = 0; i < offs.Length; i++) if (Math.Abs(offs[i] - island.LyricOffset) < 0.01) oi = i;
             sp.Children.Add(Row("Сдвиг текста песни", "Если строки отстают от звука — сдвиньте вперёд, если спешат — назад.", Chips(new string[] { "−1 с", "−0,5 с", "Без сдвига", "+0,5 с", "+1 с" }, oi, delegate(int i) { island.SetLyricOffset(offs[i]); }), true));
             sp.Children.Add(Row("«В избранное» и «Не интересует»", "Когда играет Cider, по бокам кнопок плеера появляются звезда (в избранное Apple Music) и перечёркнутый круг (предлагать меньше такого и дальше). У других плееров Windows не даёт программам ставить оценки, поэтому там этих кнопок нет.", Toggle(Store.Get("ciderRate") != "0", delegate(bool v) { Store.Set("ciderRate", v ? "1" : "0"); }), false));
-            sp.Children.Add(Row("Ключ Cider", "Cider пускает программы только по ключу. В Cider откройте настройки, раздел подключений (Connectivity), управление доступом внешних приложений — создайте ключ и вставьте сюда. Ключ хранится только на этом компьютере, зашифрованный Windows, и уходит только самому Cider на этом же компьютере.", BuildSecretEditor("ciderKey", "CIDER_TOKEN"), true));
+            sp.Children.Add(Row("Ключ Cider", "Cider пускает программы только по ключу: в его настройках, в разделе подключений (Connectivity), создайте ключ для внешних приложений и вставьте сюда. Ключ хранится только на этом компьютере, зашифрованный Windows, и уходит только самому Cider.",
+                BuildSecretEditor("ciderKey", "CIDER_TOKEN", "Cider", null, null, null, "Ключ не задан.", null), true));
 
             // альфа: спрятана, пока её не включали (Merged.Used); поиск по настройкам её находит
-            sp.Children.Add(Row("Оценки в других плеерах · альфа", "Сырая функция, по умолчанию выключена. Звезда и «Не интересует» для Spotify, Яндекс Музыки, YouTube Music, SoundCloud и других — в браузере и в приложениях, без расширений и ключей. kapsula.txt находит кнопки «Нравится» и «Не нравится» в окне плеера через специальные возможности Windows и нажимает их, не трогая мышь. Вкладка с плеером должна быть выбранной в своём окне (окно может быть свёрнуто). Кнопки появляются, только если нашлись в плеере.", Toggle(Store.Get("uiaRate") == "1", delegate(bool v) { Store.Set("uiaRate", v ? "1" : "0"); }), false));
+            sp.Children.Add(Row("Оценки в других плеерах · альфа", "Сырая функция, по умолчанию выключена. Звезда и «Не интересует» для Spotify, Яндекс Музыки, YouTube Music, SoundCloud и других — в браузере и в приложениях, без расширений и ключей. kapsula.txt сама нажимает «Нравится» и «Не нравится» в окне плеера, не трогая мышь, — если нашла эти кнопки. Вкладка с плеером должна быть выбранной; окно может быть свёрнуто.", Toggle(Store.Get("uiaRate") == "1", delegate(bool v) { Store.Set("uiaRate", v ? "1" : "0"); }), false));
             QuietLast(sp, "uiaRate");
 
             sp = Sec("AirPods и Beats");
@@ -461,7 +519,7 @@ namespace Kapsula
             sp.Children.Add(Row("Пауза, когда сняли наушники", "Музыка встаёт на паузу, когда вы снимаете AirPods, и продолжается, когда надеваете обратно. Проба: на некоторых моделях может срабатывать неточно.", Toggle(Store.Get("earbudsPause") == "1", delegate(bool v) { Store.Set("earbudsPause", v ? "1" : "0"); }), false));
 
             sp = Sec("Нейросети");
-            sp.Children.Add(Row("Кто отвечает в чате", "«Сайты без ключа» — Duck.ai, DeepSeek или Gemini прямо во вкладке «Чат»: переключаются строкой над чатом, кнопка «В окне» открывает сайт отдельным окном. Duck.ai работает без входа; в DeepSeek и Gemini входите в свой аккаунт на самом сайте. «Qwen на этом ПК» — нейросеть прямо на компьютере: без ключа, без интернета и без отправки вопросов куда-либо (сначала её нужно скачать ниже). Claude и Gemini отвечают по вашему ключу; кнопкам «Перевести», «Исправить», «Сократить», «Объяснить» ключ нужен в любом случае. К Claude Code это не относится.", Chips(new string[] { "Сайты без ключа", "Claude по ключу", "Gemini по ключу", "Qwen на этом ПК" }, Ai.Local ? 3 : Ai.Duck ? 0 : Ai.Gemini ? 2 : 1, delegate(int i) { Store.Set("aiProvider", i == 0 ? "duck" : i == 2 ? "gemini" : i == 3 ? "local" : "claude"); if (qwenRefresh != null) qwenRefresh(); }), true));   // кнопка Qwen ниже («Используется в чате») — сразу в лад с выбором
+            sp.Children.Add(Row("Кто отвечает в чате", "«Сайты без ключа» — Duck.ai, DeepSeek или Gemini прямо во вкладке «Чат»; в DeepSeek и Gemini войдите в свой аккаунт на сайте. «Qwen на этом ПК» — без ключа и интернета, вопросы не покидают компьютер; сначала скачайте его ниже. Claude и Gemini отвечают по вашему ключу. Кнопкам «Перевести», «Исправить», «Сократить», «Объяснить» ключ нужен всегда. К Claude Code это не относится.", Chips(new string[] { "Сайты без ключа", "Claude по ключу", "Gemini по ключу", "Qwen на этом ПК" }, Ai.Local ? 3 : Ai.Duck ? 0 : Ai.Gemini ? 2 : 1, delegate(int i) { Store.Set("aiProvider", i == 0 ? "duck" : i == 2 ? "gemini" : i == 3 ? "local" : "claude"); if (qwenRefresh != null) qwenRefresh(); }), true));   // кнопка Qwen ниже («Используется в чате») — сразу в лад с выбором
             sp.Children.Add(Header("Qwen на этом компьютере"));
             {
                 int rec = QwenLocal.Recommended();
@@ -476,13 +534,16 @@ namespace Kapsula
                 // строка с выбором под описанием — внутри StackPanel, а не Grid: Panel подходит к обеим раскладкам
                 try { desc = ((StackPanel)((Panel)((Border)modelRow).Child).Children[0]).Children[1] as TextBlock; } catch { }
                 sp.Children.Add(modelRow);
-                sp.Children.Add(Row("Скачать на компьютер", "Скачиваются движок llama.cpp (github.com/ggml-org/llama.cpp, " + QwenLocal.EngineSizeText + ") и выбранная модель (huggingface.co, сборка unsloth). Всё хранится в папке kapsula.txt и удаляется кнопкой «Удалить». Во время разговора интернет не нужен. Модель загружается при первом вопросе в чате и полностью выгружается из памяти кнопкой «Очистить» (и после 15 минут без вопросов). Работает на видеокарте: на NVIDIA — через CUDA (быстрее всего), на AMD и Intel — через Vulkan, а без видеокарты — на процессоре, медленнее.", BuildQwenEditor(), true));
+                sp.Children.Add(Row("Скачать на компьютер", "Скачиваются движок llama.cpp (github.com, " + QwenLocal.EngineSizeText + ") и выбранная модель (huggingface.co). Всё лежит в папке kapsula.txt и удаляется кнопкой «Удалить»; во время разговора интернет не нужен. Модель загружается при первом вопросе и выгружается из памяти кнопкой «Очистить» или через 15 минут без вопросов. Работает на видеокарте NVIDIA (CUDA — быстрее всего), AMD и Intel (Vulkan), а без неё — на процессоре, медленнее.", BuildQwenEditor(), true));
             }
             sp.Children.Add(Header("Gemini"));
-            sp.Children.Add(Row("Ключ Gemini API", "Ключ создаётся в Google AI Studio под вашим аккаунтом Google; у Gemini есть бесплатный уровень с ограничением числа запросов. Ключ хранится только на этом компьютере, зашифрованный Windows, и отправляется только на generativelanguage.googleapis.com.", BuildGeminiKeyEditor(), true));
+            sp.Children.Add(Row("Ключ Gemini API", "Ключ создаётся в Google AI Studio под вашим аккаунтом Google; у Gemini есть бесплатный уровень с ограничением числа запросов. Ключ хранится только на этом компьютере, зашифрованный Windows, и отправляется только на generativelanguage.googleapis.com.",
+                BuildSecretEditor("geminiKey", "GEMINI_API_KEY", "Gemini", "AIza", "Получить ключ в Google AI Studio", "https://aistudio.google.com/apikey", "Ключ не задан.", null), true));
             sp.Children.Add(Row("Модель Gemini", "Flash-Lite — самая быстрая, на бесплатном уровне отвечает стабильнее всех. Flash умнее, но часто перегружена; если она занята, kapsula.txt сама попробует другую модель.", Chips(GeminiChat.ModelNames, Array.IndexOf(GeminiChat.Models, GeminiChat.Model()), delegate(int i) { Store.Set("geminiModel", GeminiChat.Models[i]); }), true));
             sp.Children.Add(Header("Claude"));
-            sp.Children.Add(Row("Ключ Claude API", "Нужен свой ключ: console.anthropic.com → API Keys. Он хранится только на этом компьютере, зашифрованный Windows, и отправляется только на api.anthropic.com.", BuildKeyEditor(), true));
+            // без ключа Claude чат всё равно отвечает — через сайты без ключа, Qwen или Gemini; не отвечает только сам Claude
+            sp.Children.Add(Row("Ключ Claude API", "Нужен свой ключ из консоли Anthropic. Он хранится только на этом компьютере, зашифрованный Windows, и отправляется только на api.anthropic.com.",
+                BuildSecretEditor("claudeKey", "ANTHROPIC_API_KEY", "Claude", "sk-ant-", "Получить ключ в консоли Anthropic", "https://console.anthropic.com/settings/keys", "Ключ не задан — Claude не ответит.", island.SaveClaudeKey), true));
             sp.Children.Add(Row("Модель Claude", "Opus 5.5 — умнее; Sonnet 5.5 — быстрее и дешевле.", Chips(new string[] { "Opus 5.5", "Sonnet 5.5" }, ClaudeChat.Model() == "claude-sonnet-5-5" ? 1 : 0, delegate(int i) { island.SetClaudeModel(i == 1 ? "claude-sonnet-5-5" : "claude-opus-5-5"); }), true));
 
             if (ClaudeBridge.ClaudeCodeFound)
@@ -563,7 +624,7 @@ namespace Kapsula
             // Звонки Discord напрямую — наш плагин в сборке Vencord. Ставит и снимает сборку core.txt (карточка Maska);
             // здесь — только что знает сама Kapsula, и кнопка, открывающая core.txt на странице приложений
             {
-                var vRow = Row("Звонки Discord на острове · бета", "Канал и время звонка как в самом Discord, мут, полный мут и демонстрация экрана — в капсуле, а на «Главной» кнопки: выключить микрофон, полный мут, выйти. Нужна наша сборка Vencord — официальный Vencord плюс плагин kapsula.txt; её ставит и снимает core.txt. Это неофициальная модификация Discord — решаете вы.",
+                var vRow = Row("Звонки Discord на острове · бета", "Канал и время звонка, мут, полный мут и демонстрация экрана — в капсуле; на «Главной» — кнопки микрофона, полного мута и выхода. Нужна наша сборка Vencord (официальный Vencord и плагин kapsula.txt) — её ставит и снимает core.txt. Это неофициальная модификация Discord — решаете вы.",
                     PillBtn(DevTxt.CoreApp.Label(CoreHub.Online), false, delegate { CoreHub.OpenCore("apps"); }), false);
                 var vTexts = (StackPanel)((Grid)((Border)vRow).Child).Children[0];
                 // что сейчас — своей строкой под описанием, а не в конце длинного абзаца
@@ -626,7 +687,7 @@ namespace Kapsula
                     string st = !have ? ""
                         : SteamBridge.Error != null ? " Не работает: " + Reason(SteamBridge.Error) + "."
                         : SteamBridge.Clients > 0 ? " Подключено" + (string.IsNullOrEmpty(sv) ? "" : " (плагин " + sv + ")") + "."
-                        : " Плагин установлен, но Steam не подключился. В Steam откройте Millennium → Плагины, включите kapsula.txt и перезапустите Steam.";
+                        : " Плагин установлен, но Steam не подключился. В Steam откройте Millennium → Плагины, включите «Kapsula» и перезапустите Steam.";   // так плагин назван в Millennium (plugin.json, common_name)
                     if (sText != null) sText.Text = "Сообщения друзей, «друг в игре» и другие уведомления Steam — карточками на острове. Для этого kapsula.txt кладёт свой плагин в папку Millennium; в интернет ничего не уходит. «Только остров» — окошко Steam справа снизу не появляется (звук остаётся), а в игре Steam показывает уведомления как обычно." + st + sNote;
                 };
                 sShow();
@@ -645,17 +706,56 @@ namespace Kapsula
             sp.Children.Add(Row("Яркость на острове", "Меняете яркость клавишами ноутбука или в Windows — остров показывает её полоской, как громкость. Колёсико над островом с зажатым Ctrl тоже меняет яркость; у внешних мониторов — если они позволяют это программам.", Toggle(island.BrightHud, delegate(bool v) { island.SetFlag("brightHud", v); }), false));
             // «Уведомления Windows на острове» и «Уведомления только на острове» — один выбор (Merged.WindowsNotify).
             // «Скрывать текст» отдельно: он прячет текст и у уведомлений приложений dev.txt, даже когда уведомления Windows не на острове
-            sp.Children.Add(PairRow("Уведомления Windows", "Новые уведомления других программ — карточкой на острове. На диск они не сохраняются: пропущенные — в истории острова до закрытия kapsula.txt. «Только остров» — окошко Windows убирается, как только остров показал уведомление, и успевает лишь мелькнуть. Пока kapsula.txt закрыта, уведомления Windows работают как обычно, а предупреждения безопасности Windows не трогаются.", Merged.WindowsNotify, "уведомления windows на острове уведомления только на острове"));
+            sp.Children.Add(PairRow("Уведомления Windows", "Новые уведомления других программ — карточкой на острове; пропущенные — в истории до закрытия kapsula.txt, на диск не сохраняются. «Только остров» сразу убирает окошко Windows — оно лишь мелькнёт. Предупреждения безопасности Windows не трогаются; пока kapsula.txt закрыта, всё как обычно.", Merged.WindowsNotify, "уведомления windows на острове уведомления только на острове"));
             sp.Children.Add(Row("Скрывать текст уведомлений", "Карточки уведомлений Windows и приложений dev.txt показывают только, от кого уведомление, без текста — если рядом кто-то смотрит на экран.", Toggle(Store.Get("hideNotifText") == "1", delegate(bool v) { Store.Set("hideNotifText", v ? "1" : "0"); }), false));
             // «Напоминать о событиях календаря» и «Отсчёт до встречи в капсуле» — один выбор (Merged.Remind), все четыре сочетания
-            sp.Children.Add(PairRow("Напоминания о событиях", "Карточка — за 10 минут до события из календаря Windows. Отсчёт — за 15 минут до события или задачи со временем капсула показывает «Созвон · через 12 мин», а пока играет музыка — только последние 5 минут. Ближайшие события — по команде «календарь» в строке команд.", Merged.Remind, "напоминать о событиях календаря отсчёт до встречи в капсуле"));
+            sp.Children.Add(PairRow("Напоминания о событиях", "Карточка — за 10 минут до события из календаря Windows или календаря по ссылке. Отсчёт — за 15 минут до события или задачи со временем капсула показывает «Созвон · через 12 мин», а пока играет музыка — только последние 5 минут. Ближайшие события — по команде «календарь» в строке команд.", Merged.Remind, "напоминать о событиях календаря отсчёт до встречи в капсуле"));
+            // календарь по ссылке iCal (Calendar.cs): ссылка хранится как ключ Cider; под полем — скачался ли календарь
+            {
+                var feedEd = (StackPanel)BuildSecretEditor(Calendar.FeedKey, "KAPSULA_ICAL_URL", "календаря", null, null, null, "Ссылка не задана.",
+                    delegate(string k) { Secrets.SetKey(Calendar.FeedKey, k); Calendar.FeedChanged(); }, true, Calendar.UrlHint);
+                var feedSt = new TextBlock { Foreground = Sub, FontSize = 12, Margin = new Thickness(0, 4, 0, 0), TextWrapping = TextWrapping.Wrap };
+                feedEd.Children.Add(feedSt);
+                Action feedShow = delegate
+                {
+                    DateTime now = DateTime.Now;
+                    string st = Calendar.FeedStatus(Calendar.FeedSet, Calendar.FeedUpcoming(now), Calendar.FeedLoadedAt, Calendar.FeedError, now);
+                    feedSt.Text = st;
+                    feedSt.Visibility = st.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+                };
+                feedShow();
+                var feedTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+                feedTimer.Tick += delegate { feedShow(); };   // календарь скачался, пока окно открыто, — строка сразу говорит об этом
+                feedTimer.Start();
+                Closed += delegate { feedTimer.Stop(); };
+                sp.Children.Add(Words(Row("Календарь по ссылке · бета", "Если ваших событий нет в календаре Windows, вставьте ссылку на календарь Google или Outlook.com в формате iCal. Обновляется раз в 15 минут; ссылка хранится только на этом компьютере в зашифрованном виде.",
+                    feedEd, true), "ical ics google outlook ссылка адрес календаря"));
+            }
             sp.Children.Add(Row("Счётчик непрочитанного", "Красный кружок с числом сообщений из Discord и Steam, пришедших, пока вы в них не смотрели. Сбрасывается, когда вы открываете программу.", Toggle(Store.Get("unread") != "0", delegate(bool v) { Store.Set("unread", v ? "1" : "0"); }), false));
-            // Связь с модами Windhawk в explorer (Explorer.cs): строки переезжают в «Поведение» и «Уведомления» (Layout)
-            var exStart = Row("Клавиша Win открывает библиотеку", "Одиночное нажатие Win и кнопка «Пуск» открывают библиотеку программ вместо меню «Пуск». Нужен мод Windhawk «dev.txt: Win открывает библиотеку kapsula.txt». Пока kapsula.txt закрыта или эта настройка выключена, «Пуск» открывается как обычно, а Ctrl+Esc открывает его всегда.", Toggle(Store.Get("explorerStart") != "0", delegate(bool v) { island.SetFlag("explorerStart", v); }), false);
-            Words(exStart, "пуск windhawk клавиша win библиотека программ");
+            // Связь с модами Windhawk в explorer (Explorer.cs): строки переезжают в «Поведение» и «Уведомления» (Layout).
+            // В каталоге Windhawk модов пока нет — в строке кнопка к исходнику (ModNote); у мода «Пуска» ещё и когда он откликался
+            TextBlock exStatus = null;
+            Action exShow = delegate
+            {
+                if (exStatus == null) return;
+                bool on = Store.Get("explorerStart") != "0";
+                string st = ExplorerBridge.StartStatus(on, ExplorerBridge.LastHeard, Store.Get(ExplorerBridge.SeenKey), DateTime.Now);
+                exStatus.Text = st;
+                exStatus.Foreground = ExplorerBridge.LastHeard != DateTime.MinValue ? Green : Sub;
+                exStatus.Visibility = st.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            };
+            var exStart = Row("Клавиша Win открывает библиотеку", "Одиночное нажатие Win и кнопка «Пуск» открывают библиотеку программ вместо меню «Пуск». Нужен мод Windhawk «dev.txt: Win открывает библиотеку kapsula.txt»: в каталоге Windhawk его пока нет — откройте исходник и создайте в Windhawk новый мод из этого текста. Пока kapsula.txt закрыта или эта настройка выключена, «Пуск» открывается как обычно, а Ctrl+Esc открывает его всегда.", Toggle(Store.Get("explorerStart") != "0", delegate(bool v) { island.SetFlag("explorerStart", v); exShow(); }), false);
+            Words(exStart, "пуск windhawk клавиша win библиотека программ мод исходник");
+            exStatus = ModNote(exStart, ExplorerBridge.ModUrl(ExplorerBridge.StartModId));
+            exShow();
+            var exTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+            exTimer.Tick += delegate { exShow(); };   // нажали Win, пока окно открыто, — строка сразу говорит, что мод на связи
+            exTimer.Start();
+            Closed += delegate { exTimer.Stop(); };
             sp.Children.Add(exStart);
-            var exBadges = Row("Значки непрочитанного на панели задач", "Точка или число на кнопках Discord и Steam на панели задач Windows — то же, что в счётчике непрочитанного. Нужен мод Windhawk «dev.txt: значки kapsula.txt на панели задач».", Toggle(Store.Get("explorerBadges") != "0", delegate(bool v) { island.SetFlag("explorerBadges", v); }), false);
-            Words(exBadges, "значки панель задач windhawk discord steam");
+            var exBadges = Row("Значки непрочитанного на панели задач", "Точка или число на кнопках Discord и Steam на панели задач Windows — то же, что в счётчике непрочитанного. Нужен мод Windhawk «dev.txt: значки kapsula.txt на панели задач»: в каталоге Windhawk его пока нет — откройте исходник и создайте в Windhawk новый мод из этого текста.", Toggle(Store.Get("explorerBadges") != "0", delegate(bool v) { island.SetFlag("explorerBadges", v); }), false);
+            Words(exBadges, "значки панель задач windhawk discord steam мод исходник");
+            ModNote(exBadges, ExplorerBridge.ModUrl(ExplorerBridge.BadgesModId));   // мод значков только читает память — откликается ли он, не узнать
             sp.Children.Add(exBadges);
 
             BuildExtrasSection(Sec("Дополнительно"));
@@ -665,6 +765,14 @@ namespace Kapsula
             sp.Children.Add(new TextBlock { Foreground = Sub, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(4, 0, 0, 8), Text = "Нажмите на сочетание и введите новое. Backspace отключает, правый клик возвращает исходное. Красным отмечены сочетания, занятые другой программой." });
             foreach (Hot hk in island.Hots) sp.Children.Add(Row(hk.Name, null, HotChip(hk), false));
             PreviewKeyDown += OnCaptureKey;
+            // Ctrl+F — в поиск по настройкам, как в проводнике и браузере. Пока вводят сочетание (OnCaptureKey), Ctrl+F — это оно
+            PreviewKeyDown += delegate(object s, KeyEventArgs e)
+            {
+                if (e.Handled || e.Key != Key.F || Keyboard.Modifiers != ModifierKeys.Control || searchBox == null) return;
+                e.Handled = true;
+                searchBox.Focus();
+                searchBox.SelectAll();
+            };
             Closed += delegate { if (capturing != null) { capturing = null; island.SuspendHotkeys(false); } };
             try { Arrange(); } catch (Exception ex) { Store.LogError("порядок настроек", ex); }
             try { Sec("Зверёк").Children.Insert(0, PetHero()); } catch (Exception ex) { Store.LogError("зверёк в настройках", ex); }
@@ -685,7 +793,7 @@ namespace Kapsula
             "Где остров, когда он прячется и что подсказывает",
             "Конструктор вкладок: блоки перетаскиваются",
             "Плеер, край, тексты песен и оценки",
-            "Уведомления Windows и напоминания",
+            "Уведомления Windows, напоминания и календарь",
             "Остров в играх, игровой режим и Twitch",
             "Уведомления, звонки и плагины",
             "Чат, Qwen на компьютере, ключи и Claude Code",
@@ -707,6 +815,7 @@ namespace Kapsula
 
         Dictionary<string, StackPanel> sections = new Dictionary<string, StackPanel>();
         List<Border> navItems = new List<Border>();
+        readonly StackPanel navList = new StackPanel();   // пункты разделов — отдельно от поиска: для Tab это одна остановка
         TextBlock paneTitle, paneHint;
         string currentSection;
 
@@ -718,15 +827,15 @@ namespace Kapsula
         static readonly string[][] Layout =
         {
             new[] { "Зверёк", "#Характер", "Зверёк в капсуле", "Зверёк в переходах", "Зверёк гуляет по окнам", "#Наряды", "Наряд зверька", "Сезонные наряды зверька", "#Вместо зверька", "Свой стикер вместо зверька" },
-            new[] { "Общее", "Украинский проект", "Версия ", "Запускать вместе с Windows", "Автообновление", CoreStartup, "core.txt — лаунчер dev.txt", "Выйти из kapsula.txt" },
+            new[] { "Общее", "Украинский проект", "Версия ", "Запускать вместе с Windows", "Автообновление", CoreStartup, "core.txt — лаунчер dev.txt", "Сообщить об ошибке", "Выйти из kapsula.txt" },
             new[] { "Внешний вид", "#Остров", "Цвет острова", "Тема как в Windows", "Размер", "Шрифт острова", "Матовое стекло", "Светлая кромка", "Тень под островом", "Секунды в часах", "#Анимации", "Характер анимаций", "Блоки по очереди", "#Форма капсулы", "Ширина капсулы", "Высота капсулы" },
             new[] { "Поведение", "#Где остров", "Монитор", "Остров можно отцепить", "Вернуть остров наверх", "#Когда прятаться", "Автоскрытие", "Прятаться в программах", "#Подсказки", "Смена раскладки", "Яркость на острове", "#Клавиша Win", "Клавиша Win открывает библиотеку" },
             new[] { "Музыка", "#Плеер", "Капсула во время музыки", "Плеер на «Главной»", "Мини-плеер при наведении", "Край во время музыки", "#Тексты песен", "Тексты песен", "Сдвиг текста песни", "#Оценки треков", "«В избранное» и «Не интересует»", "Ключ Cider", "Оценки в других плеерах" },
-            new[] { "Уведомления", "#Карточки", "Уведомления Windows", "Скрывать текст уведомлений", "Счётчик непрочитанного", "Значки непрочитанного на панели задач", "#Напоминания", "Напоминания о событиях", "Утренняя карточка" },
+            new[] { "Уведомления", "#Карточки", "Уведомления Windows", "Скрывать текст уведомлений", "Счётчик непрочитанного", "Значки непрочитанного на панели задач", "#Напоминания", "Напоминания о событиях", "Утренняя карточка", "#Календарь", "Календарь по ссылке", "#Погода", "Предупреждать о дожде" },
             new[] { "Игры", "#Остров в играх", "Игровой режим", "Показывать остров в играх", "Нагрузка в капсуле во время игры", "Новый трек поверх игр и видео", "Нагрузка в играх", CoreGames, "#Twitch", "Чат Twitch поверх игры", "Канал Twitch", "Чат Twitch и вне игр" },
             new[] { "Steam и Discord", "#Discord", "Discord через Vencord", "Звонки Discord на острове", "#Steam", "Steam", "Уведомления Steam" },
             new[] { "Нейросети", "#Чат", "Кто отвечает в чате", "#Qwen на этом компьютере", "Модель Qwen 3.5", "Скачать на компьютер", "#Claude", "Ключ Claude API", "Модель Claude", "#Gemini", "Ключ Gemini API", "Модель Gemini", "#Claude Code", "Claude Code на острове", "Показывать, что делает Claude Code", "Звук, когда Claude Code ждёт вас", "Кнопка «Открыть в VS Code»", "#Другие ИИ-агенты (MCP)", "Остров для любых агентов" },
-            new[] { "Телефон", "#Пульт", "Пульт с телефона", "Подключить телефон", "#Камера телефона", "Телефон как веб-камера", "Качество камеры" },
+            new[] { "Телефон", "#Пульт", "Пульт с телефона", "Подключить телефон", "#Камера телефона", "Телефон как веб-камера", "Качество камеры", "Проверка камеры" },
             new[] { "AirPods и Beats", "Заряд AirPods и Beats", "Пауза, когда сняли наушники" },
             new[] { "Запись и снимки", "Звук в записи экрана", "Показывать остров на скриншотах" },
             new[] { "Приватность", "Индикаторы камеры и микрофона", "Не запоминать пароли из буфера", "Делиться с приложениями dev.txt", "Показывать музыку, погоду и события другим приложениям dev.txt", "Показывать счётчик непрочитанного", CoreFamily },
@@ -924,7 +1033,7 @@ namespace Kapsula
                 case "lyrics": return island.LyricsEnabled;
                 case "detached": return island.Detached;
                 case "camera": return camInstalled;
-                case "coreTray": return CoreHub.HideOwnTray;
+                case "coreTray": case "coreTrayBug": return CoreHub.HideOwnTray;
             }
             return IslandWindow.Pref(what);
         }
@@ -985,7 +1094,7 @@ namespace Kapsula
             body.BeginAnimation(UIElement.OpacityProperty, null);
             row.Height = double.NaN; body.Opacity = 1;
             if (show) row.Visibility = Visibility.Visible;
-            bool smooth = animate && !island.ReducedMotion && host != null && host.IsVisible;
+            bool smooth = animate && !island.Still && host != null && host.IsVisible;
             if (!smooth)
             {
                 row.ClipToBounds = false;
@@ -1125,7 +1234,7 @@ namespace Kapsula
                 var head = new TextBlock { Text = name, Foreground = Sub, FontSize = 12, FontWeight = FontWeights.SemiBold, Margin = new Thickness(4, 12, 0, 8), Cursor = Cursors.Hand, ToolTip = "Открыть раздел" };
                 string target = name;
                 var opened = new List<Border>(hits);
-                head.MouseLeftButtonDown += delegate { OpenFound(target, opened); };
+                A11y.Press(head, delegate { OpenFound(target, opened); });   // и с клавиатуры: Tab до названия раздела, Enter
                 lastFound.Add(new KeyValuePair<string, List<Border>>(target, opened));
                 searchPage.Children.Add(head);
                 foreach (Border b in hits)
@@ -1310,7 +1419,11 @@ namespace Kapsula
             sGrid.Children.Add(sClip); sGrid.Children.Add(sIcon); sGrid.Children.Add(sHint);
             searchBox.TextChanged += delegate { sHint.Visibility = searchBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed; if (!searchMuted) RunSearch(searchBox.Text); };
             searchBox.KeyDown += delegate(object s, KeyEventArgs e) { if (e.Key == Key.Escape) { searchBox.Text = ""; e.Handled = true; } };
+            AutomationProperties.SetName(searchBox, "Поиск настроек");
             nav.Children.Add(sGrid);
+            // Список разделов — одна остановка Tab, как в параметрах Windows: попадаешь на открытый раздел, дальше — стрелками
+            A11y.OneStop(navList, delegate { return navItems.Find(delegate(Border b) { return (string)b.Tag == currentSection; }); });
+            nav.Children.Add(navList);
             for (int i = 0; i < SectionOrder.Length; i++)
             {
                 string name = SectionOrder[i];
@@ -1329,20 +1442,25 @@ namespace Kapsula
                 row.Margin = new Thickness(14, 0, 8, 0);
                 var pill = new Border { Width = 3, Height = 16, CornerRadius = new CornerRadius(1.5), Background = new SolidColorBrush(Tokens.Palette.Brand), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Hidden };
                 navPills.Add(pill);
-                var item = new Border { Height = 38, CornerRadius = new CornerRadius(4), Margin = new Thickness(0, 1, 0, 1), Background = Brushes.Transparent, BorderBrush = Brushes.Transparent, BorderThickness = new Thickness(0), Child = new Grid { Children = { row, pill } }, Tag = name };
-                item.MouseLeftButtonDown += delegate { ShowSection(name); };
+                var item = new Pressable { Height = 38, CornerRadius = new CornerRadius(4), Margin = new Thickness(0, 1, 0, 1), Background = Brushes.Transparent, BorderBrush = Brushes.Transparent, BorderThickness = new Thickness(0), Child = new Grid { Children = { row, pill } }, Tag = name };
+                // диктору — название раздела (а не значок перед ним) и что в нём
+                AutomationProperties.SetName(item, name);
+                AutomationProperties.SetHelpText(item, SectionHints[i]);
+                A11y.Press(item, delegate { ShowSection(name); });
+                item.KeyDown += NavKey;
                 item.MouseEnter += delegate { if ((string)item.Tag != currentSection) item.Background = NavHover; };
                 Fx.Press(item, 0.97);
                 item.MouseLeave += delegate { if ((string)item.Tag != currentSection) item.Background = Brushes.Transparent; };
                 navItems.Add(item);
-                nav.Children.Add(item);
+                navList.Children.Add(item);
             }
             RefreshNav();   // раздел, где всё спрятано, в списке не нужен, пока в нём не появится строка
             var navDock = new DockPanel();
             var saved = new TextBlock { Text = "Изменения сохраняются сразу", Foreground = Sub, FontSize = 12, Margin = new Thickness(24, 8, 12, 14) };
             DockPanel.SetDock(saved, Dock.Bottom);
             navDock.Children.Add(saved);
-            navDock.Children.Add(new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, Content = nav });   // колесо мыши листает, толстой полосы Windows 7 нет
+            // колесо мыши листает, толстой полосы Windows 7 нет. Сама прокрутка — не остановка Tab: фокус — на пунктах внутри
+            navDock.Children.Add(new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, Content = nav, IsTabStop = false, FocusVisualStyle = null });
             root.Children.Add(new Border { Background = Brushes.Transparent, Child = navDock });
 
             var pane = new DockPanel { Margin = new Thickness(28, 22, 10, 0) };
@@ -1355,7 +1473,8 @@ namespace Kapsula
             FrameworkElement pv = BuildPreview();
             DockPanel.SetDock(pv, Dock.Top);
             pane.Children.Add(pv);
-            scroller =new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(0, 0, 16, 16) };
+            // Tab идёт по строкам, а не по самой прокрутке; щелчок по пустому месту по-прежнему даёт листать стрелками
+            scroller = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(0, 0, 16, 16), IsTabStop = false, FocusVisualStyle = null };
             pane.Children.Add(scroller);
             // правая часть — плотнее боковой панели, с тонкой линией-разделителем слева
             var paneBack = new Border { Background = Brushes.Transparent };
@@ -1481,6 +1600,7 @@ namespace Kapsula
                 Border b = navItems[k]; bool on = (string)b.Tag == name;
                 b.Background = on ? NavSel : Brushes.Transparent;
                 if (k < navPills.Count) navPills[k].Visibility = on ? Visibility.Visible : Visibility.Hidden;
+                AutomationProperties.SetItemStatus(b, on ? "открыт" : "");
             }
             // на невысоком экране список разделов прокручивается: выбранный (из поиска, с прошлого раза, по ссылке с острова)
             // показываем целиком, а не спрятанным за краем или под надписью внизу
@@ -1490,23 +1610,89 @@ namespace Kapsula
                     Border nb = b;
                     Dispatcher.BeginInvoke(new Action(delegate { nb.BringIntoView(); }), DispatcherPriority.Loaded);
                 }
-            // раздел появляется мягко: чуть всплывает и проявляется
+            // раздел появляется мягко: чуть всплывает и проявляется; при «Меньше движения» или выключенных анимациях
+            // Windows — только проявляется, без сдвига (как страницы острова, RisePage)
             StackPanel sec = sections[name];
             var rise = sec.RenderTransform as TranslateTransform;
             if (rise == null) { rise = new TranslateTransform(); sec.RenderTransform = rise; }
             var ease = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut };
-            rise.BeginAnimation(TranslateTransform.YProperty, new System.Windows.Media.Animation.DoubleAnimation(10, 0, TimeSpan.FromMilliseconds(260)) { EasingFunction = ease });
+            rise.BeginAnimation(TranslateTransform.YProperty, island.Still ? null : new System.Windows.Media.Animation.DoubleAnimation(10, 0, TimeSpan.FromMilliseconds(260)) { EasingFunction = ease });
+            rise.Y = 0;
             sec.BeginAnimation(UIElement.OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(220)) { EasingFunction = ease });
             Store.Set("settingsTab", name);
+        }
+
+        // Стрелки в списке разделов, как в параметрах Windows: вверх и вниз — соседний раздел (сразу открывается), Home и
+        // End — первый и последний. Спрятанные разделы (в них сейчас нечего показать) пропускаются
+        void NavKey(object sender, KeyEventArgs e)
+        {
+            int dir = e.Key == Key.Down ? 1 : e.Key == Key.Up ? -1 : 0;
+            int from = navItems.IndexOf(sender as Border);
+            if (from < 0 || (dir == 0 && e.Key != Key.Home && e.Key != Key.End)) return;
+            e.Handled = true;
+            var shown = new bool[navItems.Count];
+            for (int i = 0; i < shown.Length; i++) shown[i] = navItems[i].Visibility == Visibility.Visible;
+            int to = e.Key == Key.Home ? A11y.Step(shown, -1, 1) : e.Key == Key.End ? A11y.Step(shown, shown.Length, -1) : A11y.Step(shown, from, dir);
+            if (to < 0 || to >= navItems.Count || to == from) return;
+            navItems[to].Focus();
+            ShowSection((string)navItems[to].Tag);
+        }
+
+        // Окно настроек на разделе и строке в нём — для кнопок острова (IslandWindow.OpenSettingsFor): нужная строка
+        // перед глазами, как после щелчка по разделу в поиске (OpenFound). Строки нет на этом компьютере или она сейчас
+        // спрятана — просто раздел
+        public void ShowRow(string section, string title)
+        {
+            Border r = FindRow(title);
+            var found = new List<Border>();
+            if (r != null && r.Visibility == Visibility.Visible) found.Add(r);
+            OpenFound(section, found);
+        }
+
+        // Куда ведут кнопки острова: раздел и строка в нём (названия — как в Layout). what: key — «Свой ключ…» в пустом чате:
+        // ключ нейросети, которая сейчас отвечает (provider — Ai.ProviderName; у Qwen ключа нет — его скачивание); chat —
+        // «Настройки…», когда сайт чата не открылся; claudeCode — «Подключить в настройках» на вкладке Claude Code;
+        // discord — «Подробнее» на карточке Discord
+        public static string[] Place(string what, string provider)
+        {
+            switch (what)
+            {
+                case "key": return new[] { "Нейросети", provider == "Gemini" ? "Ключ Gemini API" : provider == "Qwen" ? "Скачать на компьютер" : "Ключ Claude API" };
+                case "claudeCode": return new[] { "Нейросети", "Claude Code на острове" };
+                case "discord": return new[] { "Steam и Discord", "Discord через Vencord" };
+            }
+            return new[] { "Нейросети", "Кто отвечает в чате" };
+        }
+
+        // Размер окна настроек по рабочей области экрана: ширина, высота, наименьшие ширина и высота. Обычно 840 × 700;
+        // на небольшом экране окно не уходит за край, а растянуть его можно, сжать меньше 840 × 520 — нет
+        public static double[] WindowSize(double workW, double workH)
+        {
+            double w = Math.Min(840, workW), h = Math.Min(700, workH - 16);
+            return new[] { w, h, w, Math.Min(520, h) };
         }
 
         // Кнопка, открывающая страницу в браузере. Сама Kapsula ничего оттуда не скачивает и не ставит.
         FrameworkElement LinkButton(string text, string url)
         {
-            var b = new Border { Background = ChipBg, CornerRadius = new CornerRadius(4), Padding = new Thickness(14, 6, 14, 7), Cursor = Cursors.Hand, Child = new TextBlock { Text = text, Foreground = Txt, FontSize = 14, FontWeight = FontWeights.SemiBold } };
+            var b = new Pressable { Role = AutomationControlType.Hyperlink, Background = ChipBg, CornerRadius = new CornerRadius(4), Padding = new Thickness(14, 6, 14, 7), Cursor = Cursors.Hand, Child = new TextBlock { Text = text, Foreground = Txt, FontSize = 14, FontWeight = FontWeights.SemiBold } };
             Glass.DarkButton(b);   // кнопки-ссылки — то же стекло, что и остальные
-            b.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e) { e.Handled = true; try { System.Diagnostics.Process.Start(url); } catch { } };
+            A11y.Press(b, delegate { try { System.Diagnostics.Process.Start(url); } catch { } });
             return b;
+        }
+
+        // Под описанием строки мода Windhawk (Explorer.cs): строка состояния — спрятана, пока пуста, — и кнопка к исходнику
+        // мода на GitHub. Переключатель строки остаётся справа, как был. Возвращает строку состояния
+        TextBlock ModNote(FrameworkElement row, string url)
+        {
+            var texts = (StackPanel)((Grid)((Border)row).Child).Children[0];
+            var status = new TextBlock { FontSize = 12, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0), Visibility = Visibility.Collapsed };
+            texts.Children.Add(status);
+            var link = LinkButton("Исходник мода", url);
+            link.HorizontalAlignment = HorizontalAlignment.Left;
+            link.Margin = new Thickness(0, 10, 0, 0);
+            texts.Children.Add(link);
+            return status;
         }
 
         FrameworkElement Header(string text)
@@ -1571,6 +1757,7 @@ namespace Kapsula
             if (!rowsByTitle.ContainsKey(baseTitle)) rowsByTitle[baseTitle] = rowBox;
             rowText[rowBox] = (baseTitle + " " + (desc ?? "")).ToLowerInvariant();
             rowTitle[rowBox] = baseTitle;
+            NameParts(control, baseTitle);
             Switch rowSw;
             if (switchOf.TryGetValue(control, out rowSw)) rowSwitch[rowBox] = rowSw;   // переключатель строки — его сверяют с настройками (SwitchSource)
             // Наведение на строку — остров сам показывает пример: карточку, подсказку, напоминание
@@ -1601,12 +1788,32 @@ namespace Kapsula
             return rowBox;
         }
 
+        // Диктору — по названию строки: переключатель, ползунок и поле ввода называются как строка («Автоскрытие»), а у
+        // кнопок и вариантов с надписью («Сохранить», «Компактный») название строки звучит подсказкой — что сохранить,
+        // из чего выбор. Кнопки, которые строка достраивает позже, остаются со своей надписью
+        static void NameParts(DependencyObject d, string title)
+        {
+            var el = d as FrameworkElement;
+            if (el is Pressable)
+            {
+                if (string.IsNullOrEmpty(AutomationProperties.GetName(el)) && A11y.FirstText(el) == null) AutomationProperties.SetName(el, title);
+                else if (string.IsNullOrEmpty(AutomationProperties.GetHelpText(el))) AutomationProperties.SetHelpText(el, title);
+                return;   // внутри кнопки — только её надпись
+            }
+            if ((el is TextBox || el is PasswordBox) && string.IsNullOrEmpty(AutomationProperties.GetName(el))) AutomationProperties.SetName(el, title);
+            foreach (object c in LogicalTreeHelper.GetChildren(d))
+            {
+                var cd = c as DependencyObject;
+                if (cd != null) NameParts(cd, title);
+            }
+        }
+
         // Переключатель, которым можно управлять снаружи: set ставит его в нужное положение без вызова changed.
         // Нужен там, где действие может не получиться (подключение плагина) и переключатель должен вернуться назад.
         // Тот же переключатель Windows 11, что и у остальных строк, а не свой зелёный: вид у всех строк один
         FrameworkElement ToggleSet(bool on, Action<bool> changed, out Action<bool> set)
         {
-            Switch.Reduced = island.ReducedMotion;
+            Switch.Reduced = island.Still;
             var sw = new Switch(on, Tokens.Palette.Brand, Color.FromRgb(0x3A, 0x3A, 0x3F), delegate(bool v) { changed(v); AfterChange(); });
             set = delegate(bool v) { sw.Value = v; };
             switchOf[sw.Root] = sw;
@@ -1616,7 +1823,7 @@ namespace Kapsula
         // Переключатель Windows 11 в цвете акцента. После каждого щелчка строки, которые от него зависят, появляются или прячутся
         FrameworkElement Toggle(bool on, Action<bool> changed)
         {
-            Switch.Reduced = island.ReducedMotion;
+            Switch.Reduced = island.Still;
             var sw = new Switch(on, Tokens.Palette.Brand, Color.FromRgb(0x3A, 0x3A, 0x3F), delegate(bool v) { changed(v); AfterChange(); });
             switchOf[sw.Root] = sw;
             return sw.Root;
@@ -1630,15 +1837,19 @@ namespace Kapsula
             var track = new Border { Height = 6, CornerRadius = new CornerRadius(3), Background = ChipBg, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(T / 2, 0, T / 2, 0) };
             var fill = new Border { Height = 6, CornerRadius = new CornerRadius(3), Background = OnBg, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(T / 2, 0, 0, 0) };
             var thumb = new Ellipse { Width = T, Height = T, Fill = Brushes.White, Effect = new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 5, ShadowDepth = 1, Direction = 270, Opacity = 0.35, Color = Colors.Black }, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center };
-            var area = new Grid { Width = W, Height = 28, Background = Brushes.Transparent, Cursor = Cursors.Hand };
+            var area = new Grid { Width = W, Height = 28, Background = Brushes.Transparent };
             area.Children.Add(track); area.Children.Add(fill); area.Children.Add(thumb);
-            var label = new TextBlock { Foreground = Txt, FontSize = 14, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(14, 0, 0, 1), Width = 56 };
+            // для клавиатуры и диктора ползунок — Pressable вокруг дорожки: имя ему даёт строка, значение — подпись справа
+            var box = new Pressable { Role = AutomationControlType.Slider, CornerRadius = new CornerRadius(4), Child = area, Focusable = true, FocusVisualStyle = A11y.Ring(4) };
+            // подпись — с запасом под «обычная» полужирным (около 58 точек в Segoe UI на Windows 10)
+            var label = new TextBlock { Foreground = Txt, FontSize = 14, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(14, 0, 0, 1), Width = 64 };
             Action paint = delegate
             {
                 double f = (cur - min) / (max - min);
                 fill.Width = f * (W - T);
                 thumb.Margin = new Thickness(f * (W - T), 0, 0, 0);
                 label.Text = fmt(cur);
+                AutomationProperties.SetItemStatus(box, label.Text);
             };
             Action<MouseEventArgs> move = delegate(MouseEventArgs e)
             {
@@ -1651,10 +1862,34 @@ namespace Kapsula
             area.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e) { area.CaptureMouse(); move(e); e.Handled = true; };
             area.MouseMove += delegate(object s, MouseEventArgs e) { if (area.IsMouseCaptured) move(e); };
             area.MouseLeftButtonUp += delegate { if (area.IsMouseCaptured) { area.ReleaseMouseCapture(); done(cur); } };
+            // Стрелки — на шаг (вправо и вверх — больше), Home и End — к краям. Остров меняется сразу (live), а в настройки
+            // значение записывается, когда перестали нажимать (done перестраивает остров — не на каждое нажатие)
+            var settle = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
+            settle.Tick += delegate { settle.Stop(); done(cur); };
+            Action flush = delegate { if (settle.IsEnabled) { settle.Stop(); done(cur); } };
+            box.KeyDown += delegate(object s, KeyEventArgs e)
+            {
+                int dir = e.Key == Key.Right || e.Key == Key.Up ? 1 : e.Key == Key.Left || e.Key == Key.Down ? -1 : 0;
+                if (dir == 0 && e.Key != Key.Home && e.Key != Key.End) return;
+                e.Handled = true;
+                double v = e.Key == Key.Home ? min : e.Key == Key.End ? max : SliderKey(cur, min, max, step, dir);
+                if (Math.Abs(v - cur) < 1e-9) return;
+                cur = v; paint(); live(cur);
+                settle.Stop(); settle.Start();
+            };
+            box.LostKeyboardFocus += delegate { flush(); };
+            Closed += delegate { flush(); };
             paint();
             var row = new StackPanel { Orientation = Orientation.Horizontal };
-            row.Children.Add(area); row.Children.Add(label);
+            row.Children.Add(box); row.Children.Add(label);
             return row;
+        }
+
+        // Ползунок со стрелок: steps шагов от cur, по сетке шага (как при перетаскивании) и не за края
+        public static double SliderKey(double cur, double min, double max, double step, int steps)
+        {
+            double v = min + (Math.Round((cur - min) / step) + steps) * step;
+            return Math.Max(min, Math.Min(max, v));
         }
 
         // Выбор одного варианта из нескольких: варианты лежат в общей дорожке, подсветка выбранного
@@ -1677,7 +1912,11 @@ namespace Kapsula
             var ease = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut };
             Action<bool> move = delegate(bool animate)
             {
-                for (int i = 0; i < items.Count; i++) ((TextBlock)items[i].Child).Foreground = i == cur ? Txt : Sub;
+                for (int i = 0; i < items.Count; i++)
+                {
+                    ((TextBlock)items[i].Child).Foreground = i == cur ? Txt : Sub;
+                    AutomationProperties.SetItemStatus(items[i], i == cur ? "выбрано" : "");   // диктор слышит, какой вариант выбран
+                }
                 if (cur < 0 || cur >= items.Count) { thumb.Opacity = 0; return; }
                 Border it = items[cur];
                 double w = it.ActualWidth;
@@ -1700,18 +1939,30 @@ namespace Kapsula
             for (int i = 0; i < labels.Length; i++)
             {
                 int idx = i;
-                var c = new Border { Height = 28, CornerRadius = new CornerRadius(4), Padding = new Thickness(14, 0, 14, 1), Background = Brushes.Transparent, Cursor = Cursors.Hand, Child = new TextBlock { Text = labels[i], FontSize = 14, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center } };
-                c.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e)
+                var c = new Pressable { Height = 28, CornerRadius = new CornerRadius(4), Padding = new Thickness(14, 0, 14, 1), Background = Brushes.Transparent, Child = new TextBlock { Text = labels[i], FontSize = 14, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center } };
+                A11y.Press(c, delegate
                 {
-                    e.Handled = true;
                     if (cur == idx && idx != again) return;
                     cur = idx; move(true); pick(idx);
                     if (current != null) { int actual = current(); if (actual != cur) { cur = actual; move(true); } }
                     AfterChange();
+                });
+                // стрелки влево и вправо ходят по вариантам, а выбирают Enter и пробел: выбор сразу меняет остров
+                // («Другой…» у шрифта и вовсе открывает окно) — проходить мимо вариантов это не должно
+                c.KeyDown += delegate(object s, KeyEventArgs e)
+                {
+                    int dir = e.Key == Key.Right ? 1 : e.Key == Key.Left ? -1 : 0;
+                    if (dir == 0) return;
+                    e.Handled = true;
+                    var shown = new bool[items.Count];
+                    for (int k = 0; k < shown.Length; k++) shown[k] = items[k].Visibility == Visibility.Visible;
+                    int to = A11y.Step(shown, idx, dir);
+                    if (to != idx) items[to].Focus();
                 };
                 items.Add(c);
                 row.Children.Add(c);
             }
+            A11y.OneStop(row, delegate { return cur >= 0 && cur < items.Count ? items[cur] : null; });   // выбор — одна остановка Tab, на выбранном варианте
             var grid = new Grid();
             grid.Children.Add(thumb); grid.Children.Add(row);
             var track = new Border { Background = Glass.DarkFill, BorderBrush = Glass.DarkRim, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(4), Padding = new Thickness(2), HorizontalAlignment = HorizontalAlignment.Left, Child = grid };
@@ -1747,19 +1998,16 @@ namespace Kapsula
                     chips[i].Background = on ? OnBg : Brushes.Transparent;
                     chips[i].BorderBrush = on ? Brushes.Transparent : Divider;
                     ((TextBlock)chips[i].Child).Foreground = on ? OnTxt : Sub;
+                    AutomationProperties.SetItemStatus(chips[i], on ? "выбрано" : "");
                 }
             };
             for (int i = 0; i < ids.Count; i++)
             {
                 int idx = i;
                 var tb = new TextBlock { Text = labels[i], FontSize = 14, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
-                var c = new Border { Height = 30, CornerRadius = new CornerRadius(4), Padding = new Thickness(14, 0, 14, 1), Margin = new Thickness(0, 0, 6, 6), BorderThickness = new Thickness(1), Child = tb };
+                var c = new Pressable { Height = 30, CornerRadius = new CornerRadius(4), Padding = new Thickness(14, 0, 14, 1), Margin = new Thickness(0, 0, 6, 6), BorderThickness = new Thickness(1), Child = tb };
                 if (locked[i] != null) { c.Opacity = 0.45; c.ToolTip = locked[i]; }
-                else
-                {
-                    c.Cursor = Cursors.Hand;
-                    c.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e) { e.Handled = true; cur = ids[idx]; paint(); island.SetOutfit(cur); };
-                }
+                else A11y.Press(c, delegate { cur = ids[idx]; paint(); island.SetOutfit(cur); });
                 chips.Add(c);
                 wrap.Children.Add(c);
             }
@@ -1780,16 +2028,17 @@ namespace Kapsula
                 {
                     string name = a;
                     var tb = new TextBlock { Text = name + "  ✕", FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = OnTxt, VerticalAlignment = VerticalAlignment.Center };
-                    var c = new Border { Height = 30, CornerRadius = new CornerRadius(4), Padding = new Thickness(14, 0, 12, 1), Margin = new Thickness(0, 0, 6, 6), Cursor = Cursors.Hand, Background = OnBg, Child = tb, ToolTip = "Убрать из списка" };
-                    c.MouseLeftButtonDown += delegate { List<string> cur = IslandWindow.HideApps(); cur.RemoveAll(delegate(string x) { return string.Equals(x, name, StringComparison.OrdinalIgnoreCase); }); IslandWindow.SetHideApps(cur); fill(); };
+                    var c = new Pressable { Height = 30, CornerRadius = new CornerRadius(4), Padding = new Thickness(14, 0, 12, 1), Margin = new Thickness(0, 0, 6, 6), Background = OnBg, Child = tb, ToolTip = "Убрать из списка" };
+                    AutomationProperties.SetName(c, "Убрать " + name + " из списка");   // диктору — не «✕», а что сделает кнопка
+                    A11y.Press(c, delegate { List<string> cur = IslandWindow.HideApps(); cur.RemoveAll(delegate(string x) { return string.Equals(x, name, StringComparison.OrdinalIgnoreCase); }); IslandWindow.SetHideApps(cur); fill(); });
                     wrap.Children.Add(c);
                 }
                 var addText = new TextBlock { Text = "+ Добавить программу", FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = Txt, VerticalAlignment = VerticalAlignment.Center };
-                var add = new Border { Height = 30, CornerRadius = new CornerRadius(4), Padding = new Thickness(14, 0, 14, 1), Margin = new Thickness(0, 0, 6, 6), Cursor = Cursors.Hand, Background = ChipBg, Child = addText };
+                var add = new Pressable { Height = 30, CornerRadius = new CornerRadius(4), Padding = new Thickness(14, 0, 14, 1), Margin = new Thickness(0, 0, 6, 6), Background = ChipBg, Child = addText };
+                AutomationProperties.SetName(add, "Добавить программу");
                 Glass.DarkButton(add);
-                add.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e)
+                A11y.Press(add, delegate
                 {
-                    e.Handled = true;
                     // Программы, у которых сейчас открыто окно. Названия окон никуда не сохраняются — только имя программы.
                     var menu = new System.Windows.Forms.ContextMenuStrip();
                     var seen = new List<string>(IslandWindow.HideApps());
@@ -1816,7 +2065,7 @@ namespace Kapsula
                     DarkMenuRenderer.Apply(menu, 420, false);   // строки растут под самую длинную подпись и под масштаб Windows
                     Point at = add.PointToScreen(new Point(0, add.ActualHeight + 6));
                     menu.Show(new System.Drawing.Point((int)at.X, (int)at.Y));
-                };
+                });
                 wrap.Children.Add(add);
             };
             fill();
@@ -1944,18 +2193,19 @@ namespace Kapsula
         {
             var tb = new TextBlock { FontSize = 14, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
             hotLabels[h] = tb;
-            var chip = new Border { Height = 30, MinWidth = 120, CornerRadius = new CornerRadius(4), Padding = new Thickness(14, 0, 14, 1), Background = ChipBg, Cursor = Cursors.Hand, Child = tb };
+            // диктору — само сочетание (надпись на кнопке), а подсказкой — что оно делает (название строки, Row)
+            var chip = new Pressable { Height = 30, MinWidth = 120, CornerRadius = new CornerRadius(4), Padding = new Thickness(14, 0, 14, 1), Background = ChipBg, Child = tb };
             Glass.DarkButton(chip);
             tb.HorizontalAlignment = HorizontalAlignment.Center;
-            chip.MouseLeftButtonDown += delegate
+            A11y.Press(chip, delegate
             {
                 if (capturing != null) PaintHot(capturing);
                 capturing = h; capturingLabel = tb;
                 tb.Text = "Нажмите сочетание…"; tb.Foreground = Sub;
                 // На время ввода снимаем все сочетания острова, иначе нажатие сработало бы как команда.
                 island.SuspendHotkeys(true);
-                Focus();
-            };
+                if (!chip.IsKeyboardFocused) Focus();   // с клавиатуры (Enter) фокус остаётся на кнопке — Tab потом идёт дальше
+            });
             chip.MouseRightButtonDown += delegate
             {
                 if (capturing != null) { capturing = null; island.SuspendHotkeys(false); }
@@ -1999,20 +2249,22 @@ namespace Kapsula
             bool share = CoreHub.ShareOn, unread = CoreHub.ShareUnreadOn;
             if (InCore("share")) sp.Children.Add(CoreLine(CoreFamily, "Чем kapsula.txt делится с другими приложениями dev.txt: музыка, погода, события и счётчик непрочитанного — на странице «Общие».", "general", "делиться с приложениями dev.txt показывать музыку погоду и события счётчик непрочитанного связь"));
             else if (Merged.ShareShown("share", share, unread))
-                sp.Children.Add(Words(Row("Делиться с приложениями dev.txt", "Через core.txt остальные приложения dev.txt узнают, какой трек сейчас играет (с обложкой и текстом песни), какая погода и что сегодня в календаре (только название и время события), и сколько сообщений из Discord и Steam вы ещё не открывали (только числа). Дальше этого компьютера ничего не уходит.",
+                sp.Children.Add(Words(Row("Делиться с приложениями dev.txt", "Через core.txt другие приложения dev.txt узнают, что играет (с обложкой и текстом песни), какая погода, что в календаре (только название и время события) и сколько сообщений из Discord и Steam вы не открыли (только числа). Дальше этого компьютера ничего не уходит.",
                     Toggle(share, delegate(bool v) { island.SetFlag("hubShare", v); island.SetFlag("hubUnread", v); }), false), "показывать музыку погоду и события счётчик непрочитанного"));
             else
             {
                 sp.Children.Add(Row("Показывать музыку, погоду и события другим приложениям dev.txt", "Через core.txt остальные приложения dev.txt узнают, какой трек сейчас играет (с обложкой и текстом песни), какая погода и что сегодня в календаре — только название и время события. Дальше этого компьютера ничего не уходит.", Toggle(share, delegate(bool v) { island.SetFlag("hubShare", v); }), false));
                 sp.Children.Add(Row("Показывать счётчик непрочитанного", "Другие приложения dev.txt видят, сколько сообщений из Discord и Steam вы ещё не открывали — только числа, без текста и имён.", Toggle(unread, delegate(bool v) { island.SetFlag("hubUnread", v); }), false));
             }
-            sp.Children.Add(Row("Показывать остров на скриншотах", "По умолчанию он скрыт от снимков, записи экрана и трансляций. Из-за этого некоторые программы записи — например, оверлей NVIDIA — отказываются снимать весь рабочий стол; тогда включите. Матовое стекло при этом не работает: панель остаётся плотной.", Toggle(island.ShowInCapture, delegate(bool v) { island.SetFlag("showInCapture", v); }), false));
+            sp.Children.Add(Row("Показывать остров на скриншотах", "По умолчанию остров скрыт от снимков, записи экрана и трансляций. Если из-за этого программа записи не снимает рабочий стол (например, оверлей NVIDIA) — включите. Матовое стекло тогда не работает. Если подключены «Звонки Discord на острове», во время демонстрации экрана в Discord остров скрыт всё равно — личные сообщения не попадут в трансляцию.", Toggle(island.ShowInCapture, delegate(bool v) { island.SetFlag("showInCapture", v); }), false));
         }
 
         // ---- «Дополнительно» и то, что раскладывается отсюда по своим разделам (Layout): утро, игры, Twitch, телефон, MCP
         void BuildExtrasSection(StackPanel sp)
         {
             sp.Children.Add(Row("Утренняя карточка", "Раз в день, когда вы впервые садитесь за компьютер до полудня: сколько задач на сегодня, ближайшая из них и кнопка «Фокус».", Toggle(Store.Get("morningCard") != "0", delegate(bool v) { Store.Set("morningCard", v ? "1" : "0"); }), false));
+            // «Скоро дождь» (IslandWindow.RainCheck, Weather.RainSoon); строка переезжает в «Уведомления» (Layout)
+            sp.Children.Add(Words(Row("Предупреждать о дожде", "Карточка «Скоро дождь», когда после сухого часа в ближайший час осадки вероятны на 60% и больше. Не чаще раза в три часа и только с городом на вкладке «Погода»; при «Не беспокоить» — тихо в историю. При запасном прогнозе — без предупреждений.", Toggle(Store.Get("rainAlert") != "0", delegate(bool v) { Store.Set("rainAlert", v ? "1" : "0"); }), false), "погода дождь снег гроза осадки зонт"));
             // альфа: спрятана, пока её не включали (Merged.Used); поиск по настройкам её находит
             sp.Children.Add(Row("Режим звонка · альфа", "Сырая функция, по умолчанию выключена. kapsula.txt сама угадывает звонок: Discord, Zoom, Teams, Telegram или браузер держит микрофон и в разговоре кто-то говорит. Тогда капсула показывает длительность звонка, а «Главная» — большую кнопку микрофона и выбор устройств. Может ошибаться.", Toggle(Store.Get("callMode") == "1", delegate(bool v) { Store.Set("callMode", v ? "1" : "0"); }), false));
             QuietLast(sp, "callMode");
@@ -2035,31 +2287,50 @@ namespace Kapsula
             var camCol = new StackPanel();
             camCol.Children.Add(camRow); camCol.Children.Add(camStatus);
             Action camPaint = null;
+            // Установка и удаление ждут окно Windows и сам установщик до минуты — в фоне, чтобы окно настроек не замирало.
+            // Пока идёт (PhoneCam.SetupBusy — один признак на всю программу, переживает и закрытие окна настроек), кнопки
+            // камеры ничего не запускают, а только говорят, что надо подождать
+            Action camWait = delegate { camStatus.Text = PhoneCam.SetupText(true, PhoneCam.SetupRunning); };
+            Action<bool, int> camDone = delegate(bool install, int code)
+            {
+                // поставили — заставка в памяти кадров (порт для телефона откроет «Подключить телефон»); удалили —
+                // закрываем сервер камеры для телефона и отпускаем память кадров
+                if (code == PhoneCam.SetupOk) { if (install) PhoneCam.Prepare(island); else PhoneCam.Stop(); }
+                camStatus.Text = PhoneCam.SetupText(install, code);
+                camPaint();
+            };
+            Action<bool, string> camSetup = delegate(bool install, string wait)
+            {
+                if (PhoneCam.SetupBusy) { camWait(); return; }
+                camStatus.Text = wait;
+                var t = new Thread(delegate()
+                {
+                    // не уложилась в минуту — сейчас строка «идёт дольше минуты», а когда установщик закончит, второй вызов
+                    // camDone поставит заставку и обновит кнопки (и в закрытом уже окне: заставка нужна всё равно)
+                    bool ended = false;   // итог уже пришёл — запоздавшая строка «идёт дольше минуты» его не затирает
+                    int code = PhoneCam.Setup(install, delegate(int last) { Dispatcher.BeginInvoke(new Action(delegate { ended = true; camDone(install, last); })); });
+                    Dispatcher.BeginInvoke(new Action(delegate { if (!ended) camDone(install, code); }));
+                }) { IsBackground = true, Name = "CamSetup" };
+                t.SetApartmentState(ApartmentState.STA);   // окно Windows с запросом прав открывается так же, как раньше из потока окна
+                t.Start();
+            };
             camPaint = delegate
             {
                 camRow.Children.Clear();
                 bool inst = PhoneCam.Installed, fresh = inst && PhoneCam.UpToDate;
                 camInstalled = inst;   // «Качество камеры» нужно, только пока камера установлена
                 if (!inst || !fresh)
-                    camRow.Children.Add(PillBtn(inst ? "Обновить драйвер" : "Установить камеру", true, delegate
-                    {
-                        bool ok = PhoneCam.Setup(true);
-                        if (ok) PhoneCam.Start(island);
-                        camStatus.Text = ok ? "Готово. В Discord, Zoom или браузере появилась камера «Kapsula Camera» — если программа была открыта, перезапустите её." : "Не установилось: Windows не дала прав администратора.";
-                        camPaint();
-                    }));
+                    camRow.Children.Add(PillBtn(inst ? "Обновить драйвер" : "Установить камеру", true, delegate { camSetup(true, "Ставлю камеру — Windows спросит разрешение…"); }));
                 if (inst)
                 {
-                    var conn = PillBtn("Подключить телефон", fresh, delegate { PhoneCam.Start(island); PhoneCam.ShowQr(); });
+                    var conn = PillBtn("Подключить телефон", fresh, delegate { if (PhoneCam.SetupBusy) { camWait(); return; } PhoneCam.Start(island); PhoneCam.ShowQr(); });
                     conn.Margin = new Thickness(inst && !fresh ? 8 : 0, 0, 0, 0);
                     camRow.Children.Add(conn);
                     var rm = PillBtn("Удалить", false, delegate
                     {
+                        if (PhoneCam.SetupBusy) { camWait(); return; }
                         if (MessageBox.Show(this, "Удалить камеру «Kapsula Camera» из Windows? Понадобятся права администратора.", "kapsula.txt", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
-                        bool ok = PhoneCam.Setup(false);
-                        if (ok) PhoneCam.Stop();   // драйвера больше нет — закрываем сервер камеры для телефона и отпускаем общую память кадров
-                        camStatus.Text = ok ? "Камера удалена." : "Не удалось удалить: Windows не дала прав администратора.";
-                        camPaint();
+                        camSetup(false, "Удаляю камеру — Windows спросит разрешение…");
                     });
                     rm.Margin = new Thickness(8, 0, 0, 0);
                     camRow.Children.Add(rm);
@@ -2071,23 +2342,31 @@ namespace Kapsula
                 AfterChange();   // поставили или удалили камеру — «Качество камеры» появляется или прячется
             };
             camPaint();
-            sp.Children.Add(Row("Телефон как веб-камера · бета", "Камера телефона становится обычной камерой Windows: её видят Discord, Zoom, Teams, браузеры и OBS. Телефон подключается по QR-коду через домашнюю сеть Wi-Fi.", camCol, true));
-            sp.Children.Add(Row("Качество камеры", "Что камера предлагает программам первым. С вариантами «· 60» программы и сайты получают только режимы на 60 кадров. Discord для камеры сам берёт не больше 30. Для 1080p · 60 и 4K нужны хороший телефон и быстрый Wi-Fi; если картинка дёргается — выберите качество пониже. Программу с открытой камерой после смены нужно переоткрыть.", Chips(PhoneCam.ModeNames, PhoneCam.Mode, delegate(int i) { PhoneCam.Mode = i; }), true));
+            sp.Children.Add(Row("Телефон как веб-камера · бета", "Камера телефона становится обычной камерой Windows: её видят Discord, Zoom, Teams, браузеры и OBS. Телефон подключается по QR-коду через домашнюю сеть Wi-Fi. Связь с телефоном открывается, только когда вы его подключаете, и закрывается сама через 10 минут без него.", camCol, true));
+            sp.Children.Add(Row("Качество камеры", "Что камера предлагает программам первым. С вариантами «· 60» программы и сайты получают только режимы на 60 кадров; Discord сам берёт не больше 30. Для 1080p · 60 и 4K нужны хороший телефон и быстрый Wi-Fi; если картинка дёргается, выберите качество пониже. После смены переоткройте программу с камерой.", Chips(PhoneCam.ModeNames, PhoneCam.Mode, delegate(int i) { PhoneCam.Mode = i; }), true));
+            // окно с картинкой камеры (PhoneCam.ShowPreview); строка видна, только пока камера установлена (Merged.Needs)
+            sp.Children.Add(Row("Проверка камеры", "Окно с картинкой «Kapsula Camera» — такой её видят Discord, Zoom и браузеры. Пока телефон не подключён, там заставка kapsula.txt. Камера работает, только пока окно открыто.",
+                PillBtn("Проверить камеру", false, delegate { PhoneCam.ShowPreview(this); }), false));
             sp.Children.Add(Header("Телефон"));
             Action<bool> pSet;
             var pBtn = ToggleSet(Store.Get("phoneRemote") == "1", delegate(bool v)
             {
                 Store.Set("phoneRemote", v ? "1" : "0");
-                if (v) Phone.Start(island); else Phone.Stop();
+                if (!v) { Phone.Stop(); return; }
+                // в общественной сети, которую вы ещё не разрешали, — сначала вопрос; «Нет» — пульт не включается, и больше
+                // ничего не говорим. Не запустился по другой причине (порт занят) — сразу говорим почему. Переключатель остаётся
+                // включённым: из-за сети пульт включится сам, когда Windows сочтёт её частной
+                if (Phone.Enable(island, this) && !Phone.Running && Phone.Error != null) MessageBox.Show(this, Phone.Error, "kapsula.txt");
             }, out pSet);
-            sp.Children.Add(Row("Пульт с телефона · бета", "Телефон в той же сети Wi-Fi открывает страницу по QR-коду: музыка и громкость, курсор пальцем, ввод текста, слайды, файлы с полки, блокировка и сон. Работает только в домашней сети и только по секретной ссылке. Windows может спросить разрешение брандмауэра — разрешите для частных сетей. Пока идёт игра на весь экран или включён игровой режим, курсор, клавиши и ввод текста с телефона не работают — чтобы античит не принял их за макрос; музыка и громкость работают как обычно.", pBtn, false));
+            // о брандмауэре — здесь: переключатель включает пульт через Phone.Enable, а он спрашивает только в общественной сети
+            sp.Children.Add(Row("Пульт с телефона · бета", "Телефон в той же сети Wi-Fi открывает страницу по QR-коду: музыка и громкость, курсор, ввод текста, слайды, файлы с полки, блокировка и сон. Только в домашней сети и по секретной ссылке; в общественной сети спросит разрешения. Windows может спросить про брандмауэр — разрешите для частных сетей. Без дела выключается через 20 минут. В игре на весь экран и в игровом режиме курсор, клавиши и ввод текста с телефона отключены — чтобы античит не принял их за макрос.", pBtn, false));
             var pRow = new StackPanel { Orientation = Orientation.Horizontal };
             var qr = PillBtn("Показать QR-код", true, delegate { Phone.ShowQr(island, null); pSet(Store.Get("phoneRemote") == "1"); });
             pRow.Children.Add(qr);
-            var renew = PillBtn("Новая ссылка", false, delegate { Phone.NewToken(); MessageBox.Show(this, "Старая ссылка больше не работает. Покажите новый QR-код телефону.", "kapsula.txt"); });
+            var renew = PillBtn("Новые ссылки", false, delegate { Phone.NewToken(); PhoneCam.NewKey(); MessageBox.Show(this, "Старые ссылки пульта и камеры больше не работают. Покажите телефону новый QR-код.", "kapsula.txt"); });
             renew.Margin = new Thickness(8, 0, 0, 0);
             pRow.Children.Add(renew);
-            sp.Children.Add(Row("Подключить телефон", "Ссылка из QR-кода открывает пульт и камеру. Если она попала не туда — сделайте новую: старая сразу перестанет работать.", pRow, false));
+            sp.Children.Add(Row("Подключить телефон", "У пульта и камеры — свои ссылки из QR-кодов. Если ссылка попала не туда — сделайте новые: старые сразу перестанут работать.", pRow, false));
 
             sp = Sec("Дополнительно");
             sp.Children.Add(Header("Другие ИИ-агенты (MCP)"));
@@ -2116,12 +2395,12 @@ namespace Kapsula
         }
         Border PillBtn(string text, bool main, Action click)
         {
-            var b = new Border { Height = 30, CornerRadius = new CornerRadius(4), Padding = new Thickness(14, 0, 14, 1), Cursor = Cursors.Hand,
+            var b = new Pressable { Height = 30, CornerRadius = new CornerRadius(4), Padding = new Thickness(14, 0, 14, 1),
                 Child = new TextBlock { Text = text, Foreground = main ? OnTxt : Txt, FontSize = 14, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center } };
             // обычная кнопка — стекло; главная — залита синим, как в iOS, с тем же бликом сверху
             Glass.DarkButton(b);
             if (main) b.Background = Glass.Tinted(Tokens.Palette.Blue);
-            b.MouseLeftButtonDown += delegate(object o, MouseButtonEventArgs e) { e.Handled = true; click(); };
+            A11y.Press(b, click);   // Tab, Enter и пробел; мышью — при отпускании
             Fx.Press(b, 0.95);
             return b;
         }
@@ -2205,80 +2484,67 @@ namespace Kapsula
             return col;
         }
 
-        // Поле для секретного ключа: сохранить, удалить, состояние
-        FrameworkElement BuildSecretEditor(string name, string env)
+        static readonly Brush Warn = new SolidColorBrush(Tokens.Palette.Orange);   // мягкое предупреждение: сделано, но проверьте
+
+        // Ключ не похож на ключ этого сервиса (у Claude они начинаются с «sk-ant-», у Gemini — с «AIza»): мягкое предупреждение.
+        // Ключ всё равно сохраняется — вид ключей у сервиса может смениться. Пусто — всё в порядке или сверять не с чем
+        public static string KeyHint(string key, string service, string prefix)
         {
-            var col = new StackPanel();
-            var row = new StackPanel { Orientation = Orientation.Horizontal };
-            var pw = new PasswordBox { Width = 250, Height = 30, Background = ChipBg, Foreground = Txt, BorderThickness = new Thickness(0), Padding = new Thickness(10, 5, 10, 0), CaretBrush = Txt, FontSize = 14 };
-            row.Children.Add(pw);
-            var status = new TextBlock { Foreground = Sub, FontSize = 12, Margin = new Thickness(0, 8, 0, 0), TextWrapping = TextWrapping.Wrap };
-            Action paint = delegate { status.Text = Secrets.IsSaved(name) ? "Ключ сохранён." : "Ключ не задан."; };
-            var save = PillBtn("Сохранить", true, delegate { if (pw.Password.Trim().Length == 0) return; Secrets.SetKey(name, pw.Password.Trim()); pw.Clear(); paint(); });
-            save.Margin = new Thickness(8, 0, 0, 0); row.Children.Add(save);
-            var del = PillBtn("Удалить", false, delegate { Secrets.SetKey(name, ""); pw.Clear(); paint(); });
-            del.Margin = new Thickness(6, 0, 0, 0); row.Children.Add(del);
-            col.Children.Add(row); col.Children.Add(status);
-            paint();
-            return col;
+            key = (key ?? "").Trim();
+            if (key.Length == 0 || string.IsNullOrEmpty(prefix) || key.StartsWith(prefix, StringComparison.Ordinal)) return "";
+            return "Похоже, это не ключ " + service + ": такие начинаются с «" + prefix + "».";
         }
 
-        FrameworkElement BuildGeminiKeyEditor()
+        // Поле для секретного ключа: сохранить (кнопкой или Enter), удалить, состояние. Одно на все ключи: Cider, Gemini, Claude.
+        // name и env — где ключ хранится и из какой переменной среды берётся, если не сохранён; service и prefix — для мягкой
+        // проверки вида ключа (KeyHint); linkText и url — кнопка на страницу, где ключ создают (null — без неё); empty — подпись,
+        // пока ключа нет; save — своё сохранение (ключ Claude ещё перерисовывает чат), null — просто Secrets.SetKey.
+        // Не ключ, а ссылка (календарь по ссылке): isLink — «Ссылка сохранена.» вместо «Ключ сохранён.», hint — своя мягкая проверка
+        FrameworkElement BuildSecretEditor(string name, string env, string service, string prefix, string linkText, string url, string empty, Action<string> save,
+            bool isLink = false, Func<string, string> hint = null)
         {
+            if (save == null) save = delegate(string k) { Secrets.SetKey(name, k); };
             var col = new StackPanel();
             var row = new StackPanel { Orientation = Orientation.Horizontal };
             var pw = new PasswordBox { Width = 250, Height = 30, Background = ChipBg, Foreground = Txt, BorderThickness = new Thickness(0), Padding = new Thickness(10, 5, 10, 0), CaretBrush = Txt, FontSize = 14 };
             row.Children.Add(pw);
             var status = new TextBlock { Foreground = Sub, FontSize = 12, Margin = new Thickness(0, 8, 0, 0), TextWrapping = TextWrapping.Wrap };
+            string warn = "";   // предупреждение к последнему сохранённому ключу
             Action paint = delegate
             {
-                status.Text = Secrets.IsSaved("geminiKey") ? "Ключ сохранён." : (Secrets.GetKey("geminiKey", "GEMINI_API_KEY") != "" ? "Используется ключ из переменной среды GEMINI_API_KEY." : "Ключ не задан.");
+                bool saved = Secrets.IsSaved(name);
+                string st = saved ? (isLink ? "Ссылка сохранена." : "Ключ сохранён.") : Secrets.GetKey(name, env) != "" ? (isLink ? "Используется ссылка" : "Используется ключ") + " из переменной среды " + env + "." : empty;
+                status.Text = saved && warn.Length > 0 ? st + " " + warn : st;
+                status.Foreground = saved && warn.Length > 0 ? Warn : Sub;
             };
-            var save = new Border { Height = 30, CornerRadius = new CornerRadius(4), Padding = new Thickness(14, 0, 14, 1), Margin = new Thickness(8, 0, 0, 0), Background = OnBg, Cursor = Cursors.Hand, Child = new TextBlock { Text = "Сохранить", Foreground = OnTxt, FontSize = 14, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center } };
-            save.Background = Glass.Tinted(Tokens.Palette.Blue);   // главная кнопка — синяя, как везде
-            save.MouseLeftButtonDown += delegate { if (pw.Password.Trim().Length == 0) return; Secrets.SetKey("geminiKey", pw.Password); pw.Clear(); paint(); };
-            row.Children.Add(save);
-            var del = new Border { Height = 30, CornerRadius = new CornerRadius(4), Padding = new Thickness(14, 0, 14, 1), Margin = new Thickness(6, 0, 0, 0), Background = ChipBg, Cursor = Cursors.Hand, Child = new TextBlock { Text = "Удалить", Foreground = Txt, FontSize = 14, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center } };
-            Glass.DarkButton(del);
-            del.MouseLeftButtonDown += delegate { Secrets.SetKey("geminiKey", ""); pw.Clear(); paint(); };
-            row.Children.Add(del);
-            var link = LinkButton("Получить ключ в Google AI Studio", "https://aistudio.google.com/apikey");
-            link.Margin = new Thickness(0, 10, 0, 0); link.HorizontalAlignment = HorizontalAlignment.Left;
-            col.Children.Add(row);
-            col.Children.Add(status);
-            col.Children.Add(link);
-            paint();
-            return col;
-        }
-
-        FrameworkElement BuildKeyEditor()
-        {
-            var col = new StackPanel();
-            var row = new StackPanel { Orientation = Orientation.Horizontal };
-            var pw = new PasswordBox { Width = 250, Height = 30, Background = ChipBg, Foreground = Txt, BorderThickness = new Thickness(0), Padding = new Thickness(10, 5, 10, 0), CaretBrush = Txt, FontSize = 14 };
-            row.Children.Add(pw);
-            var status = new TextBlock { Foreground = Sub, FontSize = 12, Margin = new Thickness(0, 8, 0, 0), TextWrapping = TextWrapping.Wrap };
-            Action paint = delegate
+            Action doSave = delegate
             {
-                // без ключа Claude чат всё равно отвечает — через сайты без ключа, Qwen или Gemini; не отвечает только сам Claude
-                status.Text = Secrets.Saved ? "Ключ сохранён." : (Secrets.GetKey() != "" ? "Используется ключ из переменной среды ANTHROPIC_API_KEY." : "Ключ не задан — Claude не ответит.");
-            };
-            var save = new Border { Height = 30, CornerRadius = new CornerRadius(4), Padding = new Thickness(14, 0, 14, 1), Margin = new Thickness(8, 0, 0, 0), Background = OnBg, Cursor = Cursors.Hand, Child = new TextBlock { Text = "Сохранить", Foreground = OnTxt, FontSize = 14, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center } };
-            save.Background = Glass.Tinted(Tokens.Palette.Blue);   // главная кнопка — синяя, как везде
-            save.MouseLeftButtonDown += delegate
-            {
-                if (pw.Password.Trim().Length == 0) return;
-                island.SaveClaudeKey(pw.Password);
+                string k = pw.Password.Trim();
+                if (k.Length == 0) return;
+                save(k);
+                warn = hint != null ? hint(k) : KeyHint(k, service, prefix);
                 pw.Clear();
                 paint();
             };
-            row.Children.Add(save);
-            var del = new Border { Height = 30, CornerRadius = new CornerRadius(4), Padding = new Thickness(14, 0, 14, 1), Margin = new Thickness(6, 0, 0, 0), Background = ChipBg, Cursor = Cursors.Hand, Child = new TextBlock { Text = "Удалить", Foreground = Txt, FontSize = 14, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center } };
-            Glass.DarkButton(del);
-            del.MouseLeftButtonDown += delegate { island.SaveClaudeKey(""); pw.Clear(); paint(); };
-            row.Children.Add(del);
+            // Enter в поле — как «Сохранить»
+            pw.KeyDown += delegate(object s, KeyEventArgs e)
+            {
+                if (e.Key != Key.Enter) return;
+                e.Handled = true;
+                doSave();
+            };
+            var saveBtn = PillBtn("Сохранить", true, doSave);
+            saveBtn.Margin = new Thickness(8, 0, 0, 0); row.Children.Add(saveBtn);
+            var del = PillBtn("Удалить", false, delegate { save(""); warn = ""; pw.Clear(); paint(); });
+            del.Margin = new Thickness(6, 0, 0, 0); row.Children.Add(del);
             col.Children.Add(row);
             col.Children.Add(status);
+            if (url != null)
+            {
+                var link = LinkButton(linkText, url);
+                link.Margin = new Thickness(0, 10, 0, 0); link.HorizontalAlignment = HorizontalAlignment.Left;
+                col.Children.Add(link);
+            }
             paint();
             return col;
         }
@@ -2286,33 +2552,39 @@ namespace Kapsula
         void PaintSwatches()
         {
             foreach (Border r in swatches)
-                r.BorderBrush = r.Tag is Color && (Color)r.Tag == island.IslandColor ? Brushes.White : Brushes.Transparent;
+            {
+                bool on = r.Tag is Color && (Color)r.Tag == island.IslandColor;
+                r.BorderBrush = on ? Brushes.White : Brushes.Transparent;
+                AutomationProperties.SetItemStatus(r, on ? "выбрано" : "");   // диктор слышит, какой цвет сейчас у острова
+            }
         }
 
         FrameworkElement BuildSwatches()
         {
             var row = new StackPanel { Orientation = Orientation.Horizontal };
-            foreach (Color pc in Palette)
+            for (int i = 0; i < Palette.Length; i++)
             {
-                Color c = pc;
+                Color c = Palette[i];
                 var dot = new Border { Width = 26, Height = 26, CornerRadius = new CornerRadius(4), Background = new SolidColorBrush(c), BorderBrush = new SolidColorBrush(Color.FromRgb(0x4A, 0x4A, 0x50)), BorderThickness = new Thickness(1) };
-                var ring = new Border { Width = 36, Height = 36, CornerRadius = new CornerRadius(8), BorderThickness = new Thickness(2), BorderBrush = Brushes.Transparent, Background = Brushes.Transparent, Child = dot, Cursor = Cursors.Hand, Margin = new Thickness(0, 0, 4, 0), Tag = c };
+                var ring = new Pressable { Width = 36, Height = 36, CornerRadius = new CornerRadius(8), BorderThickness = new Thickness(2), BorderBrush = Brushes.Transparent, Background = Brushes.Transparent, Child = dot, Margin = new Thickness(0, 0, 4, 0), Tag = c };
+                AutomationProperties.SetName(ring, SwatchNames[i]);   // у цвета нет надписи — диктору его название
                 // Наведение показывает цвет на самом острове, уход курсора возвращает сохранённый.
                 ring.MouseEnter += delegate { island.ApplyTheme(c); };
                 ring.MouseLeave += delegate { island.ApplyEffectiveTheme(); };
-                ring.MouseLeftButtonDown += delegate { island.SetColor(c); PaintSwatches(); AfterChange(); };   // светлый цвет — нужна «Тема как в Windows»
+                A11y.Press(ring, delegate { island.SetColor(c); PaintSwatches(); AfterChange(); });   // светлый цвет — нужна «Тема как в Windows»
                 swatches.Add(ring);
                 row.Children.Add(ring);
             }
-            var custom = new Border { Height = 30, CornerRadius = new CornerRadius(4), Padding = new Thickness(14, 0, 14, 1), Margin = new Thickness(8, 0, 0, 0), Background = ChipBg, Cursor = Cursors.Hand, VerticalAlignment = VerticalAlignment.Center, Child = new TextBlock { Text = "Свой…", Foreground = Txt, FontSize = 14, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center } };
+            var custom = new Pressable { Height = 30, CornerRadius = new CornerRadius(4), Padding = new Thickness(14, 0, 14, 1), Margin = new Thickness(8, 0, 0, 0), Background = ChipBg, VerticalAlignment = VerticalAlignment.Center, Child = new TextBlock { Text = "Свой…", Foreground = Txt, FontSize = 14, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center } };
+            AutomationProperties.SetName(custom, "Свой цвет…");
             Glass.DarkButton(custom);
-            custom.MouseLeftButtonDown += delegate
+            A11y.Press(custom, delegate
             {
                 using (var dlg = new WF.ColorDialog { FullOpen = true, Color = System.Drawing.Color.FromArgb(island.IslandColor.R, island.IslandColor.G, island.IslandColor.B) })
                 {
                     if (dlg.ShowDialog() == WF.DialogResult.OK) { island.SetColor(Color.FromRgb(dlg.Color.R, dlg.Color.G, dlg.Color.B)); PaintSwatches(); AfterChange(); }
                 }
-            };
+            });
             row.Children.Add(custom);
             PaintSwatches();
             return row;

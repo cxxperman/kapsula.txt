@@ -69,7 +69,10 @@ namespace Kapsula
                 finally { view.SafeMemoryMappedViewHandle.ReleasePointer(); }
             }
         }
-        static volatile int clients;
+        // Сколько телефонов подключено. Меняется только через Interlocked, читается через Clients:
+        // volatile здесь нельзя — с ref на volatile-поле сборщик предупреждает (CS0420)
+        static int clients;
+        static int Clients { get { return Thread.VolatileRead(ref clients); } }
         static int lastFrameAt;
         public static string LastInfo = "";
 
@@ -128,21 +131,85 @@ namespace Kapsula
             }
         }
 
-        // Запуск себя же с правами администратора: Windows покажет окно «Разрешить этому приложению вносить изменения?»
-        public static bool Setup(bool install)
+        // Чем кончилась установка или удаление драйвера (Setup). SetupFailed — установщик запустился и сообщил о сбое (он
+        // расписан в kapsula-camsetup.log), SetupNoStart — установщик не запустился вовсе (причина — в error.log),
+        // SetupRunning — прежняя установка или удаление ещё идёт
+        public const int SetupOk = 0, SetupDenied = 1, SetupFailed = 2, SetupTimeout = 3, SetupNoStart = 4, SetupRunning = 5;
+
+        // Журнал установщика — в папке камеры в Program Files. Его пишет процесс с правами администратора, и путь он берёт
+        // сам, а не из командной строки: во временной папке обычного пользователя (права администратора может дать и другой
+        // человек) тот подложил бы ссылку, и запись ушла бы в чужой файл. В Program Files без прав администратора не пишут,
+        // а прочитать журнал может любой
+        public static string SetupLogPath { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Kapsula Camera", "kapsula-camsetup.log"); } }
+
+        // Идёт установка или удаление. Один признак на всю программу, а не на постройку окна настроек: закрыли окно, пока
+        // висит запрос Windows, открыли снова — второй установщик с правами администратора не запускается. Снимается, только
+        // когда установщик закончил или не запустился, а не через минуту ожидания
+        static int setupBusy;
+        public static bool SetupBusy { get { return setupBusy != 0; } }
+
+        // Запуск себя же с правами администратора: Windows покажет окно «Разрешить этому приложению вносить изменения?».
+        // Ждёт до минуты — вызывать не из потока окна. Не дождались (SetupTimeout) — установщик дожидается фоновый поток,
+        // и late получает, чем всё кончилось (SetupOk или SetupFailed), — в том фоновом потоке
+        public static int Setup(bool install, Action<int> late)
         {
+            if (Interlocked.CompareExchange(ref setupBusy, 1, 0) != 0) return SetupRunning;
+            bool waiting = false;   // установщик не уложился в минуту — признак снимет поток, который его дождётся
+            System.Diagnostics.Process p = null;
             try
             {
                 var psi = new System.Diagnostics.ProcessStartInfo(System.Reflection.Assembly.GetExecutingAssembly().Location, "--camsetup " + (install ? "install" : "remove")) { UseShellExecute = true, Verb = "runas" };
-                using (var p = System.Diagnostics.Process.Start(psi)) { p.WaitForExit(60000); return p.HasExited && p.ExitCode == 0; }
+                p = System.Diagnostics.Process.Start(psi);
+                if (p == null) { Store.LogError("Камера: установка", new Exception("установщик не запустился")); return SetupNoStart; }
+                if (!p.WaitForExit(60000))
+                {
+                    var left = p;
+                    p = null;
+                    new Thread(delegate()
+                    {
+                        int code = SetupFailed;
+                        try { left.WaitForExit(); if (left.ExitCode == 0) code = SetupOk; } catch { }
+                        left.Dispose();
+                        setupBusy = 0;
+                        if (late != null) try { late(code); } catch (Exception ex) { Store.LogError("Камера: установка", ex); }
+                    }) { IsBackground = true, Name = "CamSetupWait" }.Start();
+                    waiting = true;
+                    return SetupTimeout;
+                }
+                return p.ExitCode == 0 ? SetupOk : SetupFailed;   // сбой расписан в kapsula-camsetup.log (RunSetup)
             }
-            catch (System.ComponentModel.Win32Exception) { return false; }   // отказались в окне UAC
-            catch (Exception ex) { Store.LogError("Камера: установка", ex); return false; }
+            catch (System.ComponentModel.Win32Exception ex)
+            {
+                if (ex.NativeErrorCode == 1223) return SetupDenied;   // ERROR_CANCELLED: отказались в окне UAC
+                Store.LogError("Камера: установка", ex);
+                return SetupNoStart;
+            }
+            catch (Exception ex) { Store.LogError("Камера: установка", ex); return SetupNoStart; }
+            finally
+            {
+                if (p != null) p.Dispose();
+                if (!waiting) setupBusy = 0;
+            }
         }
 
-        // Выполняется в процессе с правами администратора (ключ --camsetup)
+        // Строка под кнопками после установки (install) или удаления драйвера
+        public static string SetupText(bool install, int code)
+        {
+            switch (code)
+            {
+                case SetupOk: return install ? "Готово. В Discord, Zoom или браузере появилась камера «Kapsula Camera» — если программа была открыта, перезапустите её." : "Камера удалена.";
+                case SetupDenied: return "Вы отменили запрос Windows. Нажмите ещё раз и в окне Windows выберите «Да».";
+                case SetupTimeout: return (install ? "Установка" : "Удаление") + " идёт дольше минуты — если Windows открыла своё окно, ответьте в нём. Эта строка обновится, когда всё закончится.";
+                case SetupNoStart: return "Не удалось запустить " + (install ? "установку" : "удаление") + " — попробуйте ещё раз.";
+                case SetupRunning: return "Камера ещё ставится или удаляется — подождите и попробуйте снова.";
+            }
+            return (install ? "Драйвер не установился" : "Драйвер не удалился") + " — закройте программы с камерой и попробуйте ещё раз. Подробности — в " + SetupLogPath + ".";
+        }
+
+        // Выполняется в процессе с правами администратора (ключ --camsetup). Сбои — в журнал SetupLogPath
         public static int RunSetup(bool install)
         {
+            string log = SetupLogPath;
             try
             {
                 string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Kapsula Camera");
@@ -158,7 +225,7 @@ namespace Kapsula
                     return 0;
                 }
                 byte[] b = DriverBytes();
-                if (b == null) return 2;
+                if (b == null) { SetupLog(log, "в kapsula.txt нет драйвера камеры (ресурс camera.KapsulaCam.dll) — сборка без него"); return 2; }
                 // каждая версия — в своей папке: старую может держать открытой Discord или Zoom
                 string verDir = Path.Combine(dir, Hash8(b));
                 Directory.CreateDirectory(verDir);
@@ -194,39 +261,109 @@ namespace Kapsula
             }
             catch (Exception ex)
             {
-                try { File.AppendAllText(Path.Combine(Path.GetTempPath(), "kapsula-camsetup.log"), DateTime.Now + " " + ex + "\r\n"); } catch { }
+                SetupLog(log, ex.ToString());
                 return 1;
             }
         }
 
+        // Папки камеры может ещё не быть (сбой до её создания) — создаём: у установщика права администратора
+        static void SetupLog(string log, string text)
+        {
+            try { Directory.CreateDirectory(Path.GetDirectoryName(log)); File.AppendAllText(log, DateTime.Now + " " + text + "\r\n"); } catch { }
+        }
+
         // ---------------------------------------------------------------- сервер
+        // Ключ ссылки камеры — свой, не тот, что у пульта (Phone.KeyName): ссылка пульта, попавшая не туда, не пускает
+        // чужое видео в «Kapsula Camera»
+        public const string KeyName = "camToken";
+        public static string Key { get { return Phone.Secret(KeyName); } }
+        public static void NewKey() { Phone.Renew(KeyName); }
+
         public static string Url()
         {
             string ip = Phone.LanIp();
-            return ip == null ? null : "https://" + ip + ":" + Port + "/?k=" + Phone.Key;
+            return ip == null ? null : "https://" + ip + ":" + Port + "/?k=" + Key;
+        }
+
+        public static bool Running { get { return listener != null; } }
+        // Почему сервер камеры не запустился (Phone.StartError) — карточка вместо QR-кода; null — запустился или ещё не запускали
+        public static string Error;
+
+        // Порт для телефона открывается по требованию (кнопка камеры на острове, «Подключить телефон») и закрывается через
+        // 10 минут без телефона (Tick). Память кадров с заставкой при этом остаётся: Discord или Zoom с открытой
+        // «Kapsula Camera» показывают заставку, а не тёмный кадр
+        public const int IdleMs = 10 * 60 * 1000;
+        static int lastUse;      // Environment.TickCount: открыли камеру, показали QR-код, подключился или отключился телефон
+        static string qrShown;   // ссылка в QR-коде на острове: порт закрылся — этот код больше не показываем
+        // Одновременных подключений к порту: телефону хватает двух-трёх, остальные закрываются сразу
+        const int MaxConns = 8;
+        static int conns;
+
+        // При запуске kapsula.txt, если драйвер стоит: только память кадров с заставкой, без порта для телефона
+        public static void Prepare(IslandWindow w)
+        {
+            island = w;
+            try
+            {
+                Mode = Mode;   // драйвер читает выбранное качество из реестра
+                OpenMap();
+                WritePlaceholder();
+            }
+            catch (Exception ex) { Store.LogError("Камера телефона: общая память", ex); }
+        }
+
+        // Раз в 30 секунд из острова: телефона нет 10 минут — закрываем порт
+        public static void Tick()
+        {
+            if (!Running || !Phone.Idle(lastUse, Environment.TickCount, Clients, IdleMs)) return;
+            ClosePort();
+            Log("порт для телефона закрыт: 10 минут без подключений");
+            var w = island;
+            if (w != null) w.HideQrFor(qrShown);
         }
 
         public static void Start(IslandWindow w)
         {
             island = w;
+            lastUse = Environment.TickCount;   // открыли камеру — десять минут считаются заново
             if (listener != null) return;
+            string step = "сервер";   // на каком шаге упало — в журнал и в текст для человека
             try
             {
                 Mode = Mode;   // драйвер читает выбранное качество из реестра
+                step = "сертификат";
                 cert = Certificate();
+                step = "общая память";
                 OpenMap();
-                listener = new TcpListener(IPAddress.Any, Port);
-                listener.Start();
+                step = "порт";
+                var l = new TcpListener(IPAddress.Any, Port);
+                l.Start();
+                listener = l;
+                step = "сервер";
                 new Thread(Loop) { IsBackground = true, Name = "PhoneCam" }.Start();
                 WritePlaceholder();
+                Error = null;
             }
-            catch (Exception ex) { listener = null; Store.LogError("Камера телефона: сервер", ex); }
+            catch (Exception ex)
+            {
+                try { if (listener != null) listener.Stop(); } catch { }
+                listener = null;
+                Error = Phone.StartError(step, Port, ex);
+                Store.LogError("Камера телефона: " + step, ex);
+            }
         }
 
-        public static void Stop()
+        // Закрыть только порт для телефона: память кадров с заставкой остаётся
+        static void ClosePort()
         {
             try { if (listener != null) listener.Stop(); } catch { }
             listener = null;
+        }
+
+        // Драйвер удалён: закрыть порт и отпустить память кадров
+        public static void Stop()
+        {
+            ClosePort();
             // общую память кадров (~66 МБ) тоже отпускаем; Start() откроет её заново
             lock (writeLock)
             {
@@ -236,7 +373,7 @@ namespace Kapsula
             }
         }
 
-        public static bool Streaming { get { return clients > 0 && unchecked(Environment.TickCount - lastFrameAt) < 3000; } }
+        public static bool Streaming { get { return Clients > 0 && unchecked(Environment.TickCount - lastFrameAt) < 3000; } }
 
         // Свой сертификат для https: телефон один раз предупредит, что он не от известного центра
         static X509Certificate2 Certificate()
@@ -269,11 +406,19 @@ namespace Kapsula
             }
         }
 
+        // Память открывается при запуске (Prepare) и ещё раз при открытии камеры (Start); не открылась целиком — в следующий
+        // раз пробуем заново, а не остаёмся с памятью без окна в неё
         static void OpenMap()
         {
-            if (map != null) return;
-            map = MemoryMappedFile.CreateOrOpen(@"Local\KapsulaCam2", MapSize, MemoryMappedFileAccess.ReadWrite);
-            view = map.CreateViewAccessor(0, MapSize, MemoryMappedFileAccess.ReadWrite);
+            lock (writeLock)
+            {
+                if (view != null) return;
+                var m = MemoryMappedFile.CreateOrOpen(@"Local\KapsulaCam2", MapSize, MemoryMappedFileAccess.ReadWrite);
+                try { view = m.CreateViewAccessor(0, MapSize, MemoryMappedFileAccess.ReadWrite); }
+                catch { m.Dispose(); throw; }
+                if (map != null && map != m) try { map.Dispose(); } catch { }
+                map = m;
+            }
         }
 
         static void Loop()
@@ -283,11 +428,9 @@ namespace Kapsula
             {
                 TcpClient c;
                 try { c = l.AcceptTcpClient(); } catch { return; }
-                var ep = c.Client.RemoteEndPoint as IPEndPoint;
-                byte[] b = ep == null ? new byte[4] : ep.Address.MapToIPv4().GetAddressBytes();
-                bool lan = b[0] == 127 || b[0] == 10 || b[0] == 192 && b[1] == 168 || b[0] == 172 && b[1] >= 16 && b[1] <= 31;
-                if (!lan) { c.Close(); continue; }
-                new Thread(delegate() { Serve(c); }) { IsBackground = true }.Start();
+                if (!Phone.FromLan(c.Client.RemoteEndPoint)) { c.Close(); continue; }   // только домашняя сеть и сам компьютер
+                if (Interlocked.Increment(ref conns) > MaxConns) { Interlocked.Decrement(ref conns); c.Close(); continue; }
+                new Thread(delegate() { try { Serve(c); } finally { Interlocked.Decrement(ref conns); } }) { IsBackground = true }.Start();
             }
         }
 
@@ -311,7 +454,8 @@ namespace Kapsula
                         path = target.Substring(0, q);
                         foreach (string kv in target.Substring(q + 1).Split('&')) if (kv.StartsWith("k=")) key = Uri.UnescapeDataString(kv.Substring(2));
                     }
-                    if (key != Phone.Key) { Send(ssl, "403 Forbidden", "text/plain; charset=utf-8", Encoding.UTF8.GetBytes("Нет доступа: откройте страницу по QR-коду из kapsula.txt")); return; }
+                    if (key != Key) { Send(ssl, "403 Forbidden", "text/plain; charset=utf-8", Encoding.UTF8.GetBytes("Нет доступа: откройте страницу по QR-коду из kapsula.txt")); return; }
+                    lastUse = Environment.TickCount;
                     if (path == "/") { Send(ssl, "200 OK", "text/html; charset=utf-8", Encoding.UTF8.GetBytes(Page())); return; }
                     if (path == "/offer")
                     {
@@ -420,6 +564,7 @@ namespace Kapsula
             catch { }
             finally
             {
+                lastUse = Environment.TickCount;   // десять минут до закрытия порта — с ухода телефона
                 Interlocked.Decrement(ref clients);
                 Log("телефон отключился");
                 Notify(false);
@@ -442,10 +587,10 @@ namespace Kapsula
             w.Dispatcher.BeginInvoke(new Action(delegate
             {
                 w.PhoneCamChanged(on);
-                if (on || clients > 0) return;
+                if (on || Clients > 0) return;
                 // заставку — только если телефон не вернулся за 3 секунды (смена объектива или качества переподключает поток)
                 var wait = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
-                wait.Tick += delegate { wait.Stop(); if (clients == 0) WritePlaceholder(); };
+                wait.Tick += delegate { wait.Stop(); if (Clients == 0) WritePlaceholder(); };
                 wait.Start();
             }));
         }
@@ -550,7 +695,7 @@ namespace Kapsula
         public static void RtcChanged(bool on)
         {
             if (on) { Interlocked.Increment(ref clients); Log("телефон подключился (WebRTC, H.264)"); }
-            else { if (Interlocked.Decrement(ref clients) < 0) Interlocked.Exchange(ref clients, 0); Log("телефон отключился (WebRTC)"); }
+            else { lastUse = Environment.TickCount; if (Interlocked.Decrement(ref clients) < 0) Interlocked.Exchange(ref clients, 0); Log("телефон отключился (WebRTC)"); }
             Notify(on);
         }
 
@@ -641,7 +786,7 @@ namespace Kapsula
         static string Page()
         {
             return @"<!doctype html><html lang=ru><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1,user-scalable=no'>
-<title>Kapsula · камера</title><style>
+<title>kapsula.txt · камера</title><style>
 :root{color-scheme:dark}*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 body{margin:0;background:#0b0b0d;color:#f2f2f5;font:15px system-ui,-apple-system,Segoe UI,sans-serif;padding:14px 16px 30px}
 h1{font-size:20px;margin:4px 0 2px}.sub{color:#8a8a93;font-size:13px;margin-bottom:12px}
@@ -788,20 +933,61 @@ document.addEventListener('visibilitychange',function(){if(document.visibilitySt
             var timeout = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(40) };
             timeout.Tick += delegate { done("TIMEOUT"); };
             timeout.Start();
-            Microsoft.Web.WebView2.Core.CoreWebView2Environment.SetLoaderDllFolderPath(WebFiles.Dir);
-            string data = Path.Combine(Path.GetTempPath(), "kapsula-camprobe");
+            OpenProbe(view, Path.Combine(Path.GetTempPath(), "kapsula-camprobe"), "kapsula-camprobe.html", ProbePage, done, done);
+        }
+
+        // Встроенный браузер (Microsoft WebView2) со страницей-пробой камеры на https://probe.kapsula/: камеру он разрешает
+        // себе сам, но только своей странице. data — папка браузера; сообщения страницы — в message; не запустился — в fail.
+        // Страница лежит в своей папке во временной: браузеру видна только она
+        static void OpenProbe(Microsoft.Web.WebView2.Wpf.WebView2 view, string data, string file, string html, Action<string> message, Action<string> fail)
+        {
+            WebFiles.Extract();
+            // второй раз за жизнь программы WebView2 эту папку задать не даёт (бросает исключение): загрузчик уже взят
+            // оттуда же — чатом во вкладке «Чат» или приёмником камеры
+            try { Microsoft.Web.WebView2.Core.CoreWebView2Environment.SetLoaderDllFolderPath(WebFiles.Dir); } catch (InvalidOperationException) { }
             var ui = System.Threading.Tasks.TaskScheduler.FromCurrentSynchronizationContext();
             Microsoft.Web.WebView2.Core.CoreWebView2Environment.CreateAsync(null, data, null).ContinueWith(delegate(System.Threading.Tasks.Task<Microsoft.Web.WebView2.Core.CoreWebView2Environment> te)
             {
-                if (te.IsFaulted) { done("ENV " + te.Exception.InnerException.Message); return; }
-                view.EnsureCoreWebView2Async(te.Result).ContinueWith(delegate(System.Threading.Tasks.Task t2)
+                if (te.IsFaulted) { fail("ENV " + te.Exception.InnerException.Message); return; }
+                System.Threading.Tasks.Task ready;
+                try { ready = view.EnsureCoreWebView2Async(te.Result); }
+                catch (Exception ex) { fail("CORE " + ex.Message); return; }   // окно уже закрыли
+                ready.ContinueWith(delegate(System.Threading.Tasks.Task t2)
                 {
-                    if (t2.IsFaulted) { done("CORE " + t2.Exception.InnerException.Message); return; }
-                    var core = view.CoreWebView2;
-                    core.PermissionRequested += delegate(object o, Microsoft.Web.WebView2.Core.CoreWebView2PermissionRequestedEventArgs e) { e.State = Microsoft.Web.WebView2.Core.CoreWebView2PermissionState.Allow; };
-                    core.WebMessageReceived += delegate(object o, Microsoft.Web.WebView2.Core.CoreWebView2WebMessageReceivedEventArgs e) { done(e.TryGetWebMessageAsString()); };
-                    core.SetVirtualHostNameToFolderMapping("probe.kapsula", Path.GetTempPath(), Microsoft.Web.WebView2.Core.CoreWebView2HostResourceAccessKind.Allow);
-                    File.WriteAllText(Path.Combine(Path.GetTempPath(), "kapsula-camprobe.html"), @"<!doctype html><body><video id=v muted autoplay playsinline></video><script>
+                    if (t2.IsFaulted) { fail("CORE " + t2.Exception.InnerException.Message); return; }
+                    try { Load(view, file, html, message, ui); }
+                    catch (Exception ex) { fail("PAGE " + ex.Message); }
+                }, ui);
+            }, ui);
+        }
+
+        static void Load(Microsoft.Web.WebView2.Wpf.WebView2 view, string file, string html, Action<string> message, System.Threading.Tasks.TaskScheduler ui)
+        {
+            var core = view.CoreWebView2;
+            if (core == null) return;   // окно закрыли, пока браузер запускался
+            const string origin = "https://probe.kapsula";
+            core.PermissionRequested += delegate(object o, Microsoft.Web.WebView2.Core.CoreWebView2PermissionRequestedEventArgs e)
+            {
+                bool cam = e.PermissionKind == Microsoft.Web.WebView2.Core.CoreWebView2PermissionKind.Camera && (e.Uri ?? "").StartsWith(origin + "/", StringComparison.OrdinalIgnoreCase);
+                e.State = cam ? Microsoft.Web.WebView2.Core.CoreWebView2PermissionState.Allow : Microsoft.Web.WebView2.Core.CoreWebView2PermissionState.Deny;
+            };
+            core.WebMessageReceived += delegate(object o, Microsoft.Web.WebView2.Core.CoreWebView2WebMessageReceivedEventArgs e) { message(e.TryGetWebMessageAsString()); };
+            string dir = Path.Combine(Path.GetTempPath(), "kapsula-campage");
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir, file), html, new UTF8Encoding(false));
+            core.SetVirtualHostNameToFolderMapping("probe.kapsula", dir, Microsoft.Web.WebView2.Core.CoreWebView2HostResourceAccessKind.Allow);
+            Action go = delegate { try { if (view.CoreWebView2 != null) view.CoreWebView2.Navigate(origin + "/" + file); } catch { } };   // окно могли уже закрыть
+            // камера разрешена странице заранее: тогда названия камер видны сразу, и страница не включает чужую камеру,
+            // чтобы узнать, какая из них «Kapsula Camera». Старый WebView2 так не умеет — страница справится и без этого
+            try
+            {
+                core.Profile.SetPermissionStateAsync(Microsoft.Web.WebView2.Core.CoreWebView2PermissionKind.Camera, origin, Microsoft.Web.WebView2.Core.CoreWebView2PermissionState.Allow)
+                    .ContinueWith(delegate(System.Threading.Tasks.Task t3) { go(); }, ui);
+            }
+            catch { go(); }
+        }
+
+        const string ProbePage = @"<!doctype html><body><video id=v muted autoplay playsinline></video><script>
 async function run(){ var out=[];
  try{ var s=await navigator.mediaDevices.getUserMedia({video:true}); out.push('default: '+s.getVideoTracks()[0].label); s.getTracks().forEach(function(t){t.stop()}); }catch(e){ out.push('gum: '+e.name+' '+e.message); }
  var l=(await navigator.mediaDevices.enumerateDevices()).filter(function(d){return d.kind=='videoinput'});
@@ -821,22 +1007,123 @@ async function run(){ var out=[];
    try{ var s4=await navigator.mediaDevices.getUserMedia({video:{deviceId:{exact:k.deviceId}}}); out.push('kapsula plain: '+JSON.stringify(s4.getVideoTracks()[0].getSettings().frameRate)+' fps '+s4.getVideoTracks()[0].getSettings().width); out.push('caps: '+JSON.stringify(s4.getVideoTracks()[0].getCapabilities().frameRate)); s4.getTracks().forEach(function(t){t.stop()}); }catch(e){} }
  chrome.webview.postMessage(out.join('\n')); }
 run();
-</script></body>", new UTF8Encoding(false));
-                    core.Navigate("https://probe.kapsula/kapsula-camprobe.html");
-                }, ui);
-            }, ui);
+</script></body>";
+
+        // ---------------------------------------------------------------- проверка камеры из настроек
+        // Окно с картинкой «Kapsula Camera» — такой её видят Discord и Zoom. Та же проба во встроенном браузере, что и у
+        // --camprobe (OpenProbe), только картинка на экране, а не числа в файле. Камера работает, пока окно открыто: окно
+        // закрыли — браузер закрывается вместе с ним и отпускает камеру
+        static Window preview;
+        [System.Runtime.InteropServices.DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+
+        public static void ShowPreview(Window owner)
+        {
+            if (preview != null) { preview.Activate(); return; }
+            var bg = Color.FromRgb(0x20, 0x20, 0x20);   // как окно настроек
+            var win = new Window
+            {
+                Title = "Проверка камеры — kapsula.txt", Width = 680, Height = 470, MinWidth = 360, MinHeight = 260, Owner = owner, ShowInTaskbar = false,
+                WindowStartupLocation = owner != null ? WindowStartupLocation.CenterOwner : WindowStartupLocation.CenterScreen,
+                Background = new SolidColorBrush(bg), FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI"), UseLayoutRounding = true
+            };
+            try { win.Icon = PetView.WindowIcon(); } catch { }
+            var status = new TextBlock { Foreground = new SolidColorBrush(Color.FromRgb(0xC5, 0xC5, 0xC5)), FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(16, 10, 16, 14), Text = PreviewText("start") };
+            var view = new Microsoft.Web.WebView2.Wpf.WebView2 { DefaultBackgroundColor = System.Drawing.Color.FromArgb(255, bg.R, bg.G, bg.B) };
+            var dock = new DockPanel();
+            DockPanel.SetDock(status, Dock.Bottom);
+            dock.Children.Add(status);
+            dock.Children.Add(view);
+            win.Content = dock;
+            win.SourceInitialized += delegate
+            {
+                try { int dark = 1; DwmSetWindowAttribute(new System.Windows.Interop.WindowInteropHelper(win).Handle, 20, ref dark, 4); } catch { }   // тёмный заголовок
+            };
+            win.KeyDown += delegate(object o, System.Windows.Input.KeyEventArgs e) { if (e.Key == System.Windows.Input.Key.Escape) win.Close(); };
+            win.Closed += delegate { preview = null; try { view.Dispose(); } catch { } };   // браузер закрылся — камера выключилась
+            preview = win;
+            win.Show();
+            Action<string> fail = delegate(string err)
+            {
+                if (preview != win) return;   // окно уже закрыли — браузер и не должен был запуститься
+                Store.LogError("Проверка камеры", new Exception(err));
+                status.Text = PreviewText("nobrowser");
+            };
+            try
+            {
+                OpenProbe(view, Path.Combine(Store.Dir, "webview-camtest"), "kapsula-camview.html", PreviewPage(),
+                    delegate(string msg)
+                    {
+                        if (msg == "close") { win.Close(); return; }   // Esc, пока в фокусе картинка
+                        status.Text = PreviewText(msg);
+                    }, fail);
+            }
+            catch (Exception ex) { fail(ex.Message); }   // нет WebView2 Runtime и подобное
         }
+
+        // Страница предпросмотра: находит среди камер «Kapsula Camera» и показывает её картинку. Что вышло — сообщением
+        // острову: «ok 1280x720», «nocam», «err ИмяОшибки», «ended»; Esc — «close»
+        public static string PreviewPage()
+        {
+            return @"<!doctype html><html lang=ru><head><meta charset=utf-8><style>
+html,body{margin:0;height:100%;background:#202020;overflow:hidden}video{width:100%;height:100%;object-fit:contain;display:block}
+</style></head><body><video id=v muted autoplay playsinline></video><script>
+function say(s){chrome.webview.postMessage(s)}
+document.addEventListener('keydown',function(e){if(e.key==='Escape')say('close')});
+async function find(){var l=(await navigator.mediaDevices.enumerateDevices()).filter(function(d){return d.kind==='videoinput'});
+ var k=l.filter(function(d){return d.label.indexOf('Kapsula')>=0})[0];
+ return k?k:(l.some(function(d){return d.label})?false:null)}
+async function run(){try{
+ var k=await find();
+ // названия камер не видны — один раз открываем любую и сразу отпускаем, тогда они появятся
+ if(k===null){var s0=await navigator.mediaDevices.getUserMedia({audio:false,video:true});s0.getTracks().forEach(function(t){t.stop()});k=await find()}
+ if(!k){say('nocam');return}
+ var s=await navigator.mediaDevices.getUserMedia({audio:false,video:{deviceId:{exact:k.deviceId},width:{ideal:1280},height:{ideal:720}}});
+ var v=document.getElementById('v');v.srcObject=s;try{await v.play()}catch(e){}
+ var tr=s.getVideoTracks()[0],st=tr.getSettings();tr.onended=function(){say('ended')};
+ say('ok '+st.width+'x'+st.height);
+}catch(e){say('err '+(e&&e.name||''))}}
+run();
+</script></body></html>";
+        }
+
+        // Подпись под картинкой в окне проверки: по сообщению страницы (PreviewPage) — что видно и что делать
+        public static string PreviewText(string msg)
+        {
+            msg = msg ?? "";
+            if (msg == "start") return "Включаю камеру…";
+            if (msg.StartsWith("ok "))
+            {
+                string size = msg.Substring(3).Trim().Replace('x', '×');
+                return "Так «Kapsula Camera» видят Discord, Zoom и браузеры" + (size.Length > 1 ? " · " + size : "") + ". Камера выключится, когда вы закроете это окно.";
+            }
+            if (msg == "nocam") return "Браузер не видит «Kapsula Camera». Удалите камеру в разделе «Телефон» и поставьте снова.";
+            if (msg == "ended") return "Камера отключилась. Закройте окно и откройте проверку снова.";
+            if (msg == "nobrowser") return "Не запустился встроенный браузер (Microsoft WebView2) — без него проверка не работает.";
+            switch (msg.StartsWith("err ") ? msg.Substring(4).Trim() : "")
+            {
+                case "NotAllowedError": return "Windows не даёт программам камеру: включите её в «Параметры» → «Конфиденциальность и защита» → «Камера».";
+                case "NotReadableError": return "Камера занята или не отвечает. Закройте окно и откройте проверку снова.";
+                case "NotFoundError": return "Windows не видит ни одной камеры.";
+            }
+            return "Камера не включилась. Закройте окно и откройте проверку снова.";
+        }
+
         // ---------------------------------------------------------------- окно с QR-кодом
         public static void ShowQr()
         {
+            if (island == null) return;
+            // сервер не запустился — по QR-коду телефон открыл бы мёртвую ссылку; вместо кода — причина
+            if (!Running) { island.ShowQrInIsland(null, "Камера телефона не запустилась", new string[] { Error ?? Phone.StartError("сервер", Port, null) }); return; }
+            lastUse = Environment.TickCount;   // показали код — десять минут считаются заново
             string url = Url();
             if (url == null) { MessageBox.Show("Компьютер не подключён к домашней сети — телефону не к чему подключиться.", "kapsula.txt"); return; }
-            if (island == null) return;
             PhoneRtc.Start();   // приёмник видео (~100 МБ памяти) запускаем, только когда камера понадобилась
+            qrShown = url;
             island.ShowQrInIsland(url, "Наведите камеру телефона", new string[]
             {
                 "Телефон — в той же сети Wi-Fi. Браузер скажет «Подключение не защищено»: это наш собственный сертификат для домашней сети, связь всё равно шифруется. Нажмите «Дополнительно» → «Перейти на сайт».",
-                "Выберите качество и нажмите «Включить камеру». Эта панель закроется сама. В Discord или Zoom выберите «Kapsula Camera»."
+                "Выберите качество и нажмите «Включить камеру». Эта панель закроется сама. В Discord или Zoom выберите «Kapsula Camera».",
+                "Без телефона связь закроется через 10 минут — тогда откройте камеру ещё раз."
             });
         }
     }

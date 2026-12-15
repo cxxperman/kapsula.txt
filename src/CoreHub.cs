@@ -197,6 +197,13 @@ namespace Kapsula
             if (link != null) link.Stop();
         }
 
+        // Окно острова закрылось: сигналы семьи больше не ставятся в его очередь. Связь не рвётся — Stop ждал бы поток хаба
+        // в потоке окна
+        public static void Detach()
+        {
+            if (family != null) family.Changed = null;
+        }
+
         // Описание настроек — в том виде, в каком его ждёт core.txt. Вызывается в потоке окна.
         public static Dictionary<string, object> Settings()
         {
@@ -240,12 +247,22 @@ namespace Kapsula
             return item;
         }
 
+        // Один сериализатор на сверку «изменилось ли» (Publish, Changed): их зовут раз в две секунды и на каждое обновление
+        // плеера — не создавать новый каждый раз. Под замком: так он безопасен и вне потока окна
+        static readonly System.Web.Script.Serialization.JavaScriptSerializer memoJson = new System.Web.Script.Serialization.JavaScriptSerializer();
+
+        static string MemoText(object data)
+        {
+            if (data == null) return "null";
+            lock (memoJson) return memoJson.Serialize(data);
+        }
+
         // Отправляет описание, только если что-то изменилось (или если просили обязательно)
         static void Publish(bool always)
         {
             if (link == null) return;
             var now = Settings();
-            string text = new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(now);
+            string text = MemoText(now);
             if (!always && text == last) return;
             last = text;
             link.State("kapsula.settings", now);
@@ -488,6 +505,19 @@ namespace Kapsula
             if (quiet) return "history";
             if (hiddenFs) return "hold";
             return claudeCard ? "history" : "card";
+        }
+
+        // Своё напоминание острова при «Не беспокоить» (своём или общем). kind: calendar — событие календаря, task — задача
+        // со временем, reminder — своё напоминание («через 10 мин чай»), timer — таймер и помодоро. «card» — как обычно;
+        // «history» — только история, без карточки и звука; «silent» — карточка без звука.
+        // Отступление от договора семьи (PROTOCOL.md в kit.txt, «Семья», строка focus): по нему при «Не беспокоить» карточки
+        // и напоминания не всплывают вовсе. Событие календаря и задача так и делают, а напоминание и таймер вы ставили сами,
+        // как будильник, — их карточка всплывает, только без звука. Пока это исключение не записано в договор, остров
+        // в этом с ним расходится
+        public static string RemindRoute(string kind, bool quiet)
+        {
+            if (!quiet) return "card";
+            return kind == "reminder" || kind == "timer" ? "silent" : "history";
         }
 
         // Текст карточки, когда за время игры пришло несколько уведомлений: показывается последнее, остальные — в истории
@@ -742,7 +772,7 @@ namespace Kapsula
         // Пора ли отправлять состояние topic: оно не такое, как запомненное в memo в прошлый раз (тогда запоминается новое)
         public static bool Changed(Dictionary<string, string> memo, string topic, object data)
         {
-            string text = data == null ? "null" : new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(data);
+            string text = MemoText(data);
             string was;
             if (memo.TryGetValue(topic, out was) && was == text) return false;
             memo[topic] = text;
@@ -953,7 +983,7 @@ namespace Kapsula
             return res;
         }
 
-        // Календарь: access — удалось ли вообще прочитать календарь Windows. Не удалось — null, а не пустой список
+        // Календарь: access — удалось ли вообще прочитать календарь Windows или календарь по ссылке. Не удалось — null, а не пустой список
         public static Dictionary<string, object> CalendarState(bool share, bool access, List<CalEvent> all, DateTime now)
         {
             if (!share || !access) return null;
@@ -995,10 +1025,8 @@ namespace Kapsula
         {
             if (sharedReduced == on) return;
             sharedReduced = on;
-            int own;
-            if (!int.TryParse(Store.Get("motion"), out own) || own < 0 || own >= MotionNames.Length) own = System.Windows.SystemParameters.ClientAreaAnimation ? 0 : 5;   // своего выбора нет — как при первом запуске
             if (on) ApplyMotion(5);
-            else ApplyMotion(own);
+            else ApplyMotion(OwnMotion(Store.Get("motion"), !winStill));   // своего выбора нет — как при первом запуске
         }
 
         // ---- семья dev.txt: общий цвет подсветки, один значок в трее, общее «Не беспокоить», уведомления других приложений
@@ -1137,6 +1165,15 @@ namespace Kapsula
         {
             openSection = section;
             OpenSettings();
+        }
+
+        // Окно настроек сразу на нужной строке — для кнопок острова «Свой ключ…», «Настройки…», «Подключить в настройках»
+        // и «Подробнее» у Discord: куда какая ведёт — SettingsWindow.Place, а не раздел, открытый в прошлый раз
+        public void OpenSettingsFor(string what)
+        {
+            string[] place = SettingsWindow.Place(what, Ai.ProviderName);
+            OpenSettings();
+            if (settingsWin != null) settingsWin.ShowRow(place[0], place[1]);
         }
 
         // Уведомление другого приложения dev.txt (команда notify): карточка как у уведомлений Windows — сверху приложение
@@ -1435,7 +1472,7 @@ namespace Kapsula
             // процессор остров и так замеряет каждую секунду (SampleCpu); память — один быстрый вызов
             var m = new Native.MEMORYSTATUSEX { dwLength = (uint)System.Runtime.InteropServices.Marshal.SizeOf(typeof(Native.MEMORYSTATUSEX)) };
             if (Native.GlobalMemoryStatusEx(ref m)) sysRam = (int)m.dwMemoryLoad;
-            // видеокарта — тем же способом и в том же фоновом потоке, что у полоски «Нагрузка в играх» (Overlays.cs)
+            // видеокарта — тот же замер в том же фоновом потоке, что у полоски «Нагрузка в играх» (Overlays.cs): обе берут одно значение
             if (System.Threading.Interlocked.CompareExchange(ref gpuBusy, 1, 0) == 0)
                 System.Threading.ThreadPool.QueueUserWorkItem(delegate { try { gpuLoad = GpuLoad(); } catch { gpuLoad = -1; } finally { gpuBusy = 0; } });
             NetSample();

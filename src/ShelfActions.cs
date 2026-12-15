@@ -103,6 +103,7 @@ namespace Kapsula
                 string made = null, err = null;
                 try { made = work(); }
                 catch (Exception ex) { err = ex is NotSupportedException || ex is FileFormatException ? "Этот формат Windows открыть не может" : "Не получилось: " + ex.Message; Store.LogError("полка", ex); }
+                finally { EndOwnDispatcher(); }   // картинки завели в потоке свой диспетчер WPF — гасим, иначе он остаётся на каждое действие
                 Dispatcher.BeginInvoke(new Action(delegate
                 {
                     if (made != null)
@@ -250,6 +251,7 @@ namespace Kapsula
                     using (var ms = new MemoryStream()) { enc.Save(ms); text = Ocr.Recognize(ms.ToArray()); }
                 }
                 catch (Exception ex) { err = ex is NotSupportedException || ex is FileFormatException ? "Этот формат Windows открыть не может" : "Не получилось прочитать"; Store.LogError("полка, текст", ex); }
+                finally { EndOwnDispatcher(); }   // как в ShelfJob
                 Dispatcher.BeginInvoke(new Action(delegate
                 {
                     if (!string.IsNullOrEmpty(text))

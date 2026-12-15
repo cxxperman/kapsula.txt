@@ -183,9 +183,11 @@ namespace Kapsula
         {
             int now = Environment.TickCount;
             if (TestNet != null) WalkLog("сеть: " + (unchecked(now - netBorn) / 1000.0).ToString("0.0") + " с, " + (on ? "есть" : "нет") + ", было " + (netOnline ? "есть" : "нет") + ", состояние " + state + (QuietNow ? ", тихо" : ""));
-            if (!netKnown) { netKnown = true; netOnline = on; return; }
+            // Интернета нет, а прогноз не загрузился, потому что сервисы не ответили, — на вкладке «Погода» так и написано
+            if (!netKnown) { netKnown = true; netOnline = on; WeatherNoNet(true); return; }
             if (on == netOnline) return;
             netOnline = on;
+            WeatherNoNet(true);
             // Интернет вернулся, а прогноз так и не загрузился (после сна, при входе в Windows) — загружаем сразу, не ждём следующей попытки
             if (on && (weather == null || weather.Error != null) && Store.Get("cityQuery") != "") RefreshWeather(Store.Get("cityQuery"));
             if (StartingUp() || QuietNow || state != 0) return;

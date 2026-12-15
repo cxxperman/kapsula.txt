@@ -45,6 +45,52 @@ $r = Call 'Calc' 'TryTimer' @('90 сек', [TimeSpan]::Zero);       T '90 сек
 $r = Call 'Calc' 'TryTimer' @('2 часа', [TimeSpan]::Zero);       T '2 часа' $r.Args[1].TotalHours 2
 $r = Call 'Calc' 'TryTimer' @('десять минут', [TimeSpan]::Zero); T 'слова без цифр отклоняются' $r.Result $false
 
+# --- секундомер (Chrono.cs): счёт вверх, «Стоп» как пауза, круги, сброс; текст, команда и что показывает карточка
+$chrT = $asm.GetType('Kapsula.Chrono')
+$chr = [Activator]::CreateInstance($chrT)
+$c0 = [datetime]'2026-12-15 10:00:00'
+function ChrDo($m, $sec) { [void]$chrT.GetMethod($m).Invoke($chr, @($c0.AddSeconds($sec))) }
+function ChrAt($sec) { (Call 'Chrono' 'Text' @($chrT.GetMethod('Elapsed').Invoke($chr, @($c0.AddSeconds($sec))))).Result }
+function ChrIs($p) { $chrT.GetProperty($p).GetValue($chr, $null) }
+T 'секундомер: новый — на нуле и стоит' "$(ChrIs 'Zero') $(ChrIs 'Running')" 'True False'
+ChrDo 'Lap' 5
+T 'секундомер: круг, пока стоит, не отмечается' $chrT.GetProperty('Laps').GetValue($chr, $null).Count 0
+ChrDo 'Start' 0
+T 'секундомер: «Старт» — идёт' (ChrIs 'Running') $true
+T 'секундомер: через 41,9 с — 0:41 (секунды вниз)' (ChrAt 41.9) '0:41'
+ChrDo 'Lap' 41; ChrDo 'Lap' 83
+ChrDo 'Start' 85
+T 'секундомер: второй «Старт» на ходу счёт не сбивает' (ChrAt 90) '1:30'
+ChrDo 'Stop' 90
+T 'секундомер: «Стоп» — стоит, не на нуле' "$(ChrIs 'Running') $(ChrIs 'Zero')" 'False False'
+T 'секундомер: на паузе время не идёт' (ChrAt 200) '1:30'
+ChrDo 'Start' 300
+T 'секундомер: «Старт» после паузы продолжает с того же места' (ChrAt 310) '1:40'
+ChrDo 'Lap' 310
+$chrLaps = $chrT.GetProperty('Laps').GetValue($chr, $null)
+$chrLapLines = $chrT.GetMethod('LapLines')   # список — прямо в Invoke: Call развернул бы его в object[]
+T 'секундомер: круги — последний сверху, длина — от прошлой отметки' (($chrLapLines.Invoke($null, @($chrLaps, 2))) -join ' | ') 'Круг 3 — 0:17 | Круг 2 — 0:42'
+T 'секундомер: все круги' (($chrLapLines.Invoke($null, @($chrLaps, 30))) -join ' | ') 'Круг 3 — 0:17 | Круг 2 — 0:42 | Круг 1 — 0:41'
+ChrDo 'Stop' 320
+[void]$chrT.GetMethod('Reset').Invoke($chr, @())
+T 'секундомер: «Сброс» — на нуле, кругов нет' "$(ChrIs 'Zero') $($chrT.GetProperty('Laps').GetValue($chr, $null).Count) $(ChrAt 400)" 'True 0 0:00'
+ChrDo 'Start' 0
+for ($i = 1; $i -le 120; $i++) { ChrDo 'Lap' $i }
+T 'секундомер: кругов не больше 99' $chrT.GetProperty('Laps').GetValue($chr, $null).Count 99
+T 'секундомер: часы ушли назад — не меньше набежавшего' ((Call 'Chrono' 'Total' @($c0, [TimeSpan]::FromSeconds(5), $c0.AddHours(-1))).Result.TotalSeconds) 5
+T 'секундомер: стоит — только набежавшее' ((Call 'Chrono' 'Total' @([datetime]::MinValue, [TimeSpan]::FromSeconds(7), $c0)).Result.TotalSeconds) 7
+foreach ($c in @(@(0, '0:00'), @(-3, '0:00'), @(59.99, '0:59'), @(600, '10:00'), @(3599, '59:59'), @(3600, '1:00:00'), @(3725, '1:02:05'), @(36000, '10:00:00'))) {
+    T "секундомер: $($c[0]) с — «$($c[1])»" ((Call 'Chrono' 'Text' @([TimeSpan]::FromSeconds($c[0]))).Result) $c[1]
+}
+foreach ($c in @(@('секундомер', $true), @('Секундомер', $true), @('секу', $true), @('секундомер круг', $true), @('stopwatch', $true),
+                 @('сек', $false), @('секунды', $false), @('90 сек', $false), @('секунда', $false), @('stop', $false))) {
+    T "секундомер: команда «$($c[0])» — $(if ($c[1]) { 'он' } else { 'не он' })" ((Call 'Chrono' 'Word' @([string]$c[0])).Result) $c[1]
+}
+# карточка таймера на «Заметке» открывается на том, что идёт: (таймер, секундомер идёт, сейчас на секундомере) → на секундомере
+foreach ($c in @(@($true, $false, $true, $false), @($false, $true, $false, $true), @($true, $true, $true, $true), @($true, $true, $false, $false), @($false, $false, $true, $true), @($false, $false, $false, $false))) {
+    T "секундомер: карточка — таймер $($c[0]), секундомер $($c[1]), была на секундомере $($c[2])" ((Call 'Chrono' 'CardShows' @([bool]$c[0], [bool]$c[1], [bool]$c[2])).Result) $c[3]
+}
+
 # --- напоминания
 $now = Get-Date '2026-11-11 17:50:00'
 $cases = @(
@@ -152,6 +198,62 @@ T 'обновление: нет сети — по-русски' (UpdFail (New-Ob
 T 'обновление: файл программы занят — по-русски' (UpdFail (New-Object System.IO.IOException('The process cannot access the file'))) 'не получилось заменить файл программы'
 T 'обновление: свой отказ проверки — как есть' (UpdFail (New-Object System.Exception('контрольная сумма не совпала, обновление отброшено'))) 'контрольная сумма не совпала, обновление отброшено'
 T 'обновление: непонятный ответ — без английского' (UpdFail (New-Object System.ArgumentException('Invalid JSON primitive: x'))) 'непонятный ответ GitHub'
+# откуда можно качать файл обновления (Updater.AllowedUrl): только релизы своего репозитория по https. Адрес сверяется таким,
+# каким его запросит загрузка: «..» и «\» Uri разбирает, и по началу строки чужой репозиторий проходил
+$auM = $asm.GetType('Kapsula.Updater').GetMethod('AllowedUrl', [Reflection.BindingFlags]'NonPublic,Static')
+T 'обновление: проверка адресов — без --updatefeed' ($null -eq $asm.GetType('Kapsula.Updater').GetField('FeedOverride').GetValue($null)) $true
+function AU($u) { $a = New-Object object[] 1; $a[0] = $u; return $auM.Invoke($null, $a) }
+$auRel = 'https://github.com/cxxperman/kapsula.txt/releases/download/'
+foreach ($c in @(
+    @("${auRel}v0.9.8/Kapsula.exe", $true, 'свой релиз'),
+    @("${auRel}v0.9.8/Kapsula.exe.sha256", $true, 'контрольная сумма своего релиза'),
+    @('https://github.com/someone/kapsula.txt/releases/download/v0.9.8/Kapsula.exe', $false, 'чужой репозиторий'),
+    @('https://github.com/cxxperman/kapsula.txt.evil/releases/download/v1/Kapsula.exe', $false, 'репозиторий с тем же началом имени'),
+    @('https://github.com/cxxperman/kapsula.txt/archive/v1.zip', $false, 'не файл релиза'),
+    @('http://github.com/cxxperman/kapsula.txt/releases/download/v0.9.8/Kapsula.exe', $false, 'http вместо https'),
+    @("${auRel}../../../evil/kapsula.txt/releases/download/v1/Kapsula.exe", $false, '«..» уводят в чужой репозиторий'),
+    @("${auRel}v1/../../../../evil/repo/releases/download/v1/Kapsula.exe", $false, '«..» после тега уводят в чужой репозиторий'),
+    @("${auRel}..\..\..\evil\x\Kapsula.exe", $false, '«..\» с обратной косой чертой'),
+    @("${auRel}%2e%2e/%2E%2E/%2e%2e/evil/x/Kapsula.exe", $false, '«%2e%2e» — «..» в кодировке адреса'),
+    @('https://github.com.evil.example/cxxperman/kapsula.txt/releases/download/v1/Kapsula.exe', $false, 'чужой сайт с github.com в начале имени'),
+    @('https://github.com@evil.example/cxxperman/kapsula.txt/releases/download/v1/Kapsula.exe', $false, 'чужой сайт за «@»'),
+    @("https://evil.example/$auRel", $false, 'свой адрес внутри чужого'),
+    @('не адрес', $false, 'не адрес'),
+    @('', $false, 'пустой адрес'))) {
+    T "обновление: адрес файла — $($c[2])" (AU $c[0]) $c[1]
+}
+T 'обновление: адреса нет — нельзя' (AU $null) $false
+
+# «Что нового» после обновления: один раз на версию — по последней увиденной (Updater.NewsDue), а не по ключу --updated:
+# обновление мог поставить core.txt. Первый запуск на компьютере — не обновление
+function ND($seen, $cur, $fresh) { (Call 'Updater' 'NewsDue' @([string]$seen, [string]$cur, [bool]$fresh)).Result }
+T 'что нового: версия новее увиденной — показать' (ND '0.9.7' '0.9.8' 0) $true
+T 'что нового: ту же версию уже видели' (ND '0.9.8' '0.9.8' 0) $false
+T 'что нового: вернулись на старую версию — не показывать' (ND '0.9.9' '0.9.8' 0) $false
+T 'что нового: первый запуск на компьютере — не обновление' (ND '' '0.9.8' 1) $false
+T 'что нового: увиденной нет, а настройки есть — обновились со старой версии' (ND '' '0.9.8' 0) $true
+T 'что нового: версии сравниваются числами — 0.10.0 новее 0.9.10' (ND '0.9.10' '0.10.0' 0) $true
+T 'что нового: 0.9.9 не новее 0.9.10' (ND '0.9.10' '0.9.9' 0) $false
+$newsTextM = $asm.GetType('Kapsula.Updater').GetMethod('NewsText')   # массив — прямо в Invoke: Call развернул бы его в object[]
+T 'что нового: пункты — по строке' ($newsTextM.Invoke($null, @(,[string[]]@('а', 'б')))) "• а`n• б"
+T 'что нового: без пунктов — пусто' ($newsTextM.Invoke($null, @($null))) ''
+T 'что нового: у версии без пунктов — просто «обновлена до»' ($null -eq (Call 'Updater' 'News' @('0.0.1')).Result) $true
+# встроенный список: у каждой версии два-три коротких пункта — в карточке три строки, строка — до 46 знаков
+$newsList = $asm.GetType('Kapsula.Updater').GetField('NewsList', [Reflection.BindingFlags]'NonPublic,Static').GetValue($null)
+T 'что нового: список не пуст' ($newsList.Length -gt 0) $true
+T 'что нового: для проверки (--newstest) — самые свежие пункты' ($asm.GetType('Kapsula.Updater').GetProperty('LatestNews').GetValue($null)) $newsList[0][0]
+foreach ($nv in $newsList) {
+    $nPts = @($nv | Select-Object -Skip 1)
+    T "что нового $($nv[0]): номер версии читается" (Call 'Updater' 'TryParseVersion' @($nv[0], $null)).Result $true
+    T "что нового $($nv[0]): два-три пункта" ($nPts.Count -ge 2 -and $nPts.Count -le 3) $true
+    T "что нового $($nv[0]): пункты не длиннее 46 знаков" (@($nPts | Where-Object { $_.Length -gt 46 }) -join ' | ') ''
+    T "что нового $($nv[0]): пункты находятся по версии" ((Call 'Updater' 'News' @($nv[0])).Result -join '|') ($nPts -join '|')
+}
+# порядок выпуска (README, «Выпуск новой версии»): номер в version.txt подняли — допишите пункты этой версии в
+# Updater.NewsList. Иначе у неё будет только «обновлена до», а пункты, записанные под другой номер, не покажутся ни разу
+$curVer = $asm.GetType('Kapsula.Updater').GetProperty('CurrentText').GetValue($null)
+$newsAhead = @($newsList | Where-Object { -not (ND $_[0] $curVer 0) })
+T "что нового: у версии $curVer есть пункты в Updater.NewsList (или в списке версия новее)" ($newsAhead.Count -gt 0) $true
 
 # --- Discord: разбор уведомления от плагина XSOverlay (Vencord)
 $notif = '{"type":1,"timeout":3,"title":"Аня (#общий, Сервер)","content":"привет <color=#7289da>@Макс</color>, идём?","useBase64Icon":false,"icon":"default","sourceApp":"Vencord"}'
@@ -186,10 +288,52 @@ T 'Плеер: имя из пути' (Call 'MediaWatcher' 'PrettyName' @('C:\Pro
 T 'Плеер: имя программы из магазина' (Call 'MediaWatcher' 'PrettyName' @('SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify')).Result 'SpotifyMusic'
 T 'Плеер: Firefox по хешу папки установки' (Call 'MediaWatcher' 'PrettyName' @('308046B0AF4A39CB')).Result 'Firefox'
 T 'Плеер: 16 обычных букв — не Firefox' (Call 'MediaWatcher' 'PrettyName' @('ABCDEFGHIJKLMNOP')).Result 'ABCDEFGHIJKLMNOP'
+# обложка: первые 10 секунд трека — каждую секунду, до минуты — раз в 3 секунды, без обложки — до двух минут, потом не читается;
+# картинка, оставшаяся от прошлого трека того же альбома, сверяется и дальше — раз в 15 секунд
+function CW($age, $tries, $has, $carried = $false) { (Call 'MediaWatcher' 'CoverWanted' @([int]$age, [int]$tries, [bool]$has, [bool]$carried)).Result }
+T 'Плеер: обложка в первые 10 секунд — каждую секунду' ("" + (CW 3000 3 $true) + ';' + (CW 9000 4 $true)) 'True;True'
+T 'Плеер: обложка до минуты — раз в 3 секунды' ("" + (CW 30000 30 $true) + ';' + (CW 31000 31 $true)) 'True;False'
+T 'Плеер: обложка после минуты не перечитывается' ("" + (CW 61000 60 $true) + ';' + (CW 3600000 3600 $true)) 'False;False'
+T 'Плеер: обложки нет — ищем до двух минут' ("" + (CW 90000 90 $false) + ';' + (CW 121000 120 $false)) 'True;False'
+T 'Плеер: картинка прошлого трека того же альбома — после минуты раз в 15 секунд' ("" + (CW 75000 75 $true $true) + ';' + (CW 78000 78 $true $true) + ';' + (CW 3600000 3600 $true $true)) 'True;False;True'
+T 'Плеер: картинка прошлого трека в первую минуту — как обычно' ("" + (CW 30000 30 $true $true) + ';' + (CW 31000 31 $true $true)) 'True;False'
 
 T 'Громкость плеера: процесс подходит к названию' (Call 'AppVolume' 'Matches' @('Spotify', 'SpotifyMusic')).Result $true
 T 'Громкость плеера: чужой процесс не подходит' (Call 'AppVolume' 'Matches' @('chrome', 'Spotify')).Result $false
 T 'Громкость плеера: слишком короткое имя не подходит' (Call 'AppVolume' 'Matches' @('ab', 'abc')).Result $false
+
+# --- микшер на «Главной»: звук дочерних процессов — к программе (AppVolume.JoinsParent, GroupPid), имя и значок громкости
+T 'микшер: вкладка браузера — к браузеру' (Call 'AppVolume' 'JoinsParent' @('chrome', 'chrome')).Result $true
+T 'микшер: имя процесса без учёта регистра' (Call 'AppVolume' 'JoinsParent' @('Discord', 'discord')).Result $true
+T 'микшер: WebView2 — к программе, которая его открыла' (Call 'AppVolume' 'JoinsParent' @('msedgewebview2', 'Cider')).Result $true
+T 'микшер: WebView2 оболочки Windows — сам по себе' (Call 'AppVolume' 'JoinsParent' @('msedgewebview2', 'explorer')).Result $false
+T 'микшер: игру из Steam к Steam не относим' (Call 'AppVolume' 'JoinsParent' @('cs2', 'steam')).Result $false
+T 'микшер: встроенный браузер Steam — к Steam' (Call 'AppVolume' 'JoinsParent' @('steamwebhelper', 'steam')).Result $true
+T 'микшер: Steam к своему браузеру не относим' (Call 'AppVolume' 'JoinsParent' @('steam', 'steamwebhelper')).Result $false
+T 'микшер: пустое имя — сам по себе' (Call 'AppVolume' 'JoinsParent' @('', '')).Result $false
+$mxKv = 'System.Collections.Generic.KeyValuePair[uint32,string]'
+$mxProcs = New-Object "System.Collections.Generic.Dictionary[uint32,$mxKv]"
+foreach ($mxP in @(@(10, 1, 'explorer'), @(20, 10, 'Cider'), @(21, 20, 'msedgewebview2'), @(22, 21, 'msedgewebview2'), @(30, 10, 'firefox'), @(31, 30, 'firefox'),
+        @(40, 10, 'steam'), @(41, 40, 'cs2'), @(50, 10, 'msedgewebview2'), @(60, 999, 'Discord'), @(70, 71, 'loop'), @(71, 70, 'loop'))) {
+    $mxProcs[[uint32]$mxP[0]] = New-Object $mxKv ([uint32]$mxP[1]), $mxP[2]
+}
+function MxGroup($pid0) { (Call 'AppVolume' 'GroupPid' @([uint32]$pid0, $mxProcs)).Result }   # не GP: это сокращение Get-ItemProperty
+T 'микшер: звук WebView2 у Cider — строка Cider' (MxGroup 22) 20
+T 'микшер: звуковой процесс Firefox — строка Firefox' (MxGroup 31) 30
+T 'микшер: главный процесс — сам себе строка' (MxGroup 30) 30
+T 'микшер: игра — своя строка, не Steam' (MxGroup 41) 41
+T 'микшер: WebView2 оболочки — своя строка' (MxGroup 50) 50
+T 'микшер: родителя уже нет — своя строка' (MxGroup 60) 60
+T 'микшер: незнакомый процесс — как есть' (MxGroup 12345) 12345
+T 'микшер: замкнутая цепочка родителей не зависает' ((MxGroup 70) -in @(70, 71)) $true
+T 'микшер: имя — описание из exe' (Call 'IslandWindow' 'MixerName' @('Google Chrome', 'chrome')).Result 'Google Chrome'
+T 'микшер: пустое описание — имя файла' (Call 'IslandWindow' 'MixerName' @('  ', 'cs2')).Result 'cs2'
+T 'микшер: длинное описание — имя файла' (Call 'IslandWindow' 'MixerName' @(('x' * 40), 'game')).Result 'game'
+T 'микшер: описания нет — имя файла' (Call 'IslandWindow' 'MixerName' @($null, 'Spotify')).Result 'Spotify'
+function VG($v, $m) { '{0:X}' -f (Call 'IslandWindow' 'VolGlyph' @([double]$v, [bool]$m)).Result }
+T 'громкость: значок без звука' (VG 0.9 $true) 'E74F'
+T 'громкость: значок на нуле' (VG 0 $false) 'E74F'
+T 'громкость: значок тихо, средне, громко' ((VG 0.2 $false) + ';' + (VG 0.5 $false) + ';' + (VG 0.8 $false)) 'E993;E994;E995'
 
 # --- Steam через Millennium: откуда разрешено качать значок и кто может подключаться
 T 'Steam: значок с сервера Steam разрешён' (Call 'SteamBridge' 'IconAllowed' @('https://avatars.steamstatic.com/abc_medium.jpg')).Result $true
@@ -234,6 +378,21 @@ T 'Steam: Proton из appmanifest пропущен' ($null -eq (Call 'Steam' 'Pa
 $vdf3 = "`"libraryfolders`"`n{`n`t`"0`"`n`t{`n`t`t`"path`"`t`t`"C:\\Program Files (x86)\\Steam`"`n`t`t`"apps`"`n`t`t{`n`t`t`t`"570`"`t`t`"1`"`n`t`t}`n`t}`n`t`"1`"`n`t{`n`t`t`"path`"`t`t`"E:\\Games\\Steam`"`n`t}`n`t`"2`"`n`t{`n`t`t`"path`"`t`t`"E:\\Games\\Steam`"`n`t}`n}"
 T 'Steam: библиотеки без повторов' (((Call 'Steam' 'LibraryPaths' @($vdf3)).Result) -join ';') 'C:\Program Files (x86)\Steam;E:\Games\Steam'
 T 'Steam: адрес запуска' (Call 'Steam' 'RunUri' @('570')).Result 'steam://rungameid/570'
+# манифесты читаются заново, только когда поменялись время изменения или размер файла (Steam.Manifest) — на временной папке
+$tmpSt = Join-Path ([IO.Path]::GetTempPath()) ('kapsula-steam-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force $tmpSt | Out-Null
+$acfF = Join-Path $tmpSt 'appmanifest_570.acf'
+[IO.File]::WriteAllText($acfF, $acfDir)
+$acfT = [DateTime]::new(2026, 1, 2, 3, 4, 5, [DateTimeKind]::Utc); $acfL = (Get-Item $acfF).Length
+$mg = (Call 'Steam' 'Manifest' @($acfF, $acfT, [long]$acfL)).Result
+T 'Steam: манифест с диска — игра и папка установки рядом с ним' ($mg.Name + '|' + $mg.Dir) ('Dota 2|' + (Join-Path $tmpSt 'common\dota 2 beta'))
+$mg.Name = 'Испорчено снаружи'
+[IO.File]::WriteAllText($acfF, $acfDir.Replace('Dota 2', 'Dota 3'))
+T 'Steam: тот же манифест (время и размер прежние) — из памяти, копией' ((Call 'Steam' 'Manifest' @($acfF, $acfT, [long]$acfL)).Result.Name) 'Dota 2'
+T 'Steam: манифест поменялся — читается заново' ((Call 'Steam' 'Manifest' @($acfF, $acfT.AddSeconds(1), [long]$acfL)).Result.Name) 'Dota 3'
+[IO.File]::WriteAllText($acfF, $acfDir.Replace('Dota 2', 'Proton 9.0'))
+T 'Steam: служебный пакет из манифеста — null' ($null -eq (Call 'Steam' 'Manifest' @($acfF, $acfT.AddSeconds(2), [long]$acfL)).Result) $true
+Remove-Item -Recurse -Force $tmpSt
 # Epic Games: разбор файла .item на строке
 $epic = '{ "FormatVersion": 0, "bIsIncompleteInstall": false, "LaunchExecutable": "FortniteGame/Binaries/Win64/FortniteLauncher.exe", "DisplayName": "Фортнайт", "InstallLocation": "D:/Epic/Fortnite", "CatalogNamespace": "fn", "CatalogItemId": "4fe75bbc5a674f4f9b356b5c90567da5", "AppName": "Fortnite", "bIsExecutable": true, "AppCategories": ["public", "games", "applications"] }'
 $eg = (Call 'Epic' 'ParseItem' @($epic)).Result
@@ -319,6 +478,62 @@ T 'наушники: Studio Buds — футляр' (BF $sb 'Case') 60
 T 'наушники: Solo 3 — одна батарея' (BF (Buds '07 19 01 06 20 02 F8 80 00 00 00') 'Single') 80
 T 'наушники: Studio 3 — одна батарея' (BF (Buds '07 19 01 09 20 02 F8 80 00 00 00') 'Single') 80
 
+# --- Bluetooth: мышь, клавиатура, геймпад (BtBattery.Kind, GroupName; IslandWindow.LowMark, GadgetGlyph)
+function BK($cls, $name) { (Call 'BtBattery' 'Kind' @([uint32]$cls, $name)).Result }
+T 'Bluetooth: DualSense по классу — геймпад' (BK 0x2508 'DualSense Wireless Controller') 'gamepad'
+T 'Bluetooth: класс клавиатуры' (BK 0x2540 'K') 'keyboard'
+T 'Bluetooth: класс мыши' (BK 0x2580 'M') 'mouse'
+T 'Bluetooth: клавиатура с тачпадом — клавиатура' (BK 0x25C0 'combo') 'keyboard'
+T 'Bluetooth: класс телефона' (BK 0x5A020C 'Pixel 9') 'phone'
+T 'Bluetooth: наушники — не геймпад и не мышь' (BK 0x240418 'AirPods Max') ''
+T 'Bluetooth: класс известен — имя не перебивает' (BK 0x240418 'Controller Audio') ''
+T 'Bluetooth LE: геймпад Xbox по имени' (BK 0 'Xbox Wireless Controller') 'gamepad'
+T 'Bluetooth LE: мышь по имени' (BK 0 'MX Master 3S') 'mouse'
+T 'Bluetooth LE: клавиатура по имени' (BK 0 'Keyboard K380') 'keyboard'
+T 'Bluetooth LE: незнакомое устройство' (BK 0 'Surface Pen') ''
+function BG($n) { (Call 'BtBattery' 'GroupName' @($n)).Result }
+T 'Bluetooth: узел громкой связи — то же устройство' (BG 'AirPods Max Hands-Free AG') 'AirPods Max'
+T 'Bluetooth: служба звука Apple «- Find My» — те же наушники' (BG 'AirPods Max (Анна) - Find My') 'AirPods Max (Анна)'
+T 'Bluetooth: узел LE с подчёркиванием — то же устройство' (BG 'LE_WH-1000XM4') 'WH-1000XM4'
+T 'Bluetooth: узел LE с дефисом — то же устройство' (BG 'LE-Bose QC35 II') 'Bose QC35 II'
+T 'Bluetooth: пометка LE в конце — то же устройство' (BG 'Galaxy Buds2 Pro (A1B2) LE') 'Galaxy Buds2 Pro (A1B2)'
+T 'Bluetooth: обычное имя не меняется' (BG 'MX Master 3S') 'MX Master 3S'
+T 'Bluetooth: имя «LE» не съедается' (BG 'LE') 'LE'
+# склейка узлов (BtBattery.Merge): классические узлы — первыми, как в BtBattery.Connected. Итог — «подключено заряд звук»
+$btT = $asm.GetType('Kapsula.BtBattery'); $btDevT = $asm.GetType('Kapsula.BtBattery+Device')
+function BtMap { , $btT.GetMethod('Groups').Invoke($null, @()) }   # тот же словарь, что в BtBattery.Connected (имена без учёта регистра)
+function BtNode($map, $name, $le, $con, $bat, $aud, $cls) { [void]$btT.GetMethod('Merge').Invoke($null, @($map, [string]$name, [bool]$le, [bool]$con, [int]$bat, [bool]$aud, [uint32]$cls)) }
+function BtSum($map, $key) { if (-not $map.ContainsKey($key)) { 'нет' } else { $d = $map[$key]; "$($btDevT.GetField('Connected').GetValue($d)) $($btDevT.GetField('Battery').GetValue($d)) $($btDevT.GetField('Audio').GetValue($d))" } }
+$bm = BtMap; BtNode $bm 'WH-1000XM4' $false $false -1 $false 0x240404; BtNode $bm 'WH-1000XM4 Hands-Free AG' $false $false -1 $true 0; BtNode $bm 'LE_WH-1000XM4' $true $true 70 $false 0
+T 'Bluetooth: наушники играют с телефона, узел LE «подключён» — не подключены' (BtSum $bm 'WH-1000XM4') 'False -1 True'
+$bm = BtMap; BtNode $bm 'Bose QC35 II' $false $false -1 $false 0x240418; BtNode $bm 'LE-Bose QC35 II' $true $true 50 $false 0
+T 'Bluetooth: наушники с классом «звук», узел службы назван иначе — узел LE не подключает' (BtSum $bm 'Bose QC35 II') 'False -1 False'
+$bm = BtMap; BtNode $bm 'Bose QC35 II' $false $false -1 $false 0x240418; BtNode $bm 'LE-BOSE QC35 II' $true $true 50 $false 0
+T 'Bluetooth: узел LE назван заглавными — то же устройство, а не второе' $bm.Count 1
+T 'Bluetooth: узел LE назван заглавными — наушники не подключает' (BtSum $bm 'Bose QC35 II') 'False -1 False'
+$bm = BtMap; BtNode $bm 'WH-1000XM4 Stereo' $false $true 80 $true 0; BtNode $bm 'LE_WH-1000XM4' $true $true 60 $false 0
+T 'Bluetooth: наушники подключены — заряд классического узла, а не LE' (BtSum $bm 'WH-1000XM4') 'True 80 True'
+$bm = BtMap; BtNode $bm 'WH-1000XM4 Stereo' $false $true -1 $true 0; BtNode $bm 'LE_WH-1000XM4' $true $true 60 $false 0
+T 'Bluetooth: классический узел заряда не знает — заряд от LE' (BtSum $bm 'WH-1000XM4') 'True 60 True'
+$bm = BtMap; BtNode $bm 'MX Master 3S' $true $true 45 $false 0
+T 'Bluetooth LE: мышь без классических узлов' (BtSum $bm 'MX Master 3S') 'True 45 False'
+$bm = BtMap; BtNode $bm 'Xbox Wireless Controller' $false $false 90 $false 0x2508; BtNode $bm 'Xbox Wireless Controller' $true $true 40 $false 0
+T 'Bluetooth LE: геймпад, когда-то подключённый по классическому Bluetooth, — подключён, заряд свежий' (BtSum $bm 'Xbox Wireless Controller') 'True 40 False'
+$bm = BtMap; BtNode $bm 'MX Master 3S' $true $false 45 $false 0
+T 'Bluetooth LE: отключённое устройство не в счёт' (BtSum $bm 'MX Master 3S') 'нет'
+function LM($p, $w) { (Call 'IslandWindow' 'LowMark' @([int]$p, [int]$w)).Result }
+T 'заряд: 60% — молчим' (LM 60 101) 101
+T 'заряд: 18% — пора сказать о 20%' (LM 18 101) 20
+T 'заряд: 18% после надписи о 20% — молчим' (LM 18 20) 20
+T 'заряд: 9% после 20% — пора сказать о 10%' (LM 9 20) 10
+T 'заряд: сразу 5% — одна надпись, о 10%' (LM 5 101) 10
+T 'заряд: 23% после надписи — ещё не сброс' (LM 23 20) 20
+T 'заряд: зарядили выше 25% — снова можно предупреждать' (LM 30 10) 101
+T 'заряд: неизвестен — ничего не меняем' (LM -1 20) 20
+T 'Bluetooth: значок геймпада' ('{0:X}' -f (Call 'IslandWindow' 'GadgetGlyph' @('gamepad')).Result) 'E7FC'
+T 'Bluetooth: значок мыши и клавиатуры' (('{0:X}' -f (Call 'IslandWindow' 'GadgetGlyph' @('mouse')).Result) + ';' + ('{0:X}' -f (Call 'IslandWindow' 'GadgetGlyph' @('keyboard')).Result)) 'E962;E765'
+T 'Bluetooth: незнакомое устройство — знак Bluetooth' ('{0:X}' -f (Call 'IslandWindow' 'GadgetGlyph' @('')).Result) 'E702'
+
 # --- календарь: подписи времени
 $cal = $asm.GetType('Kapsula.Calendar'); $ce = $asm.GetType('Kapsula.CalEvent')
 $nowT = [DateTime]::new(2026, 3, 10, 14, 0, 0)
@@ -336,6 +551,96 @@ T 'календарь: место по умолчанию — пустое' ($nu
 $ceT = $asm.GetType('Kapsula.CalEvent'); $ce = [Activator]::CreateInstance($ceT); $ceT.GetField('Subject').SetValue($ce, 'Врач'); $ceT.GetField('Location').SetValue($ce, ''); $ceT.GetField('Start').SetValue($ce, [datetime]'2026-12-15 09:30')
 $was = [Threading.Thread]::CurrentThread.CurrentCulture; [Threading.Thread]::CurrentThread.CurrentCulture = 'en-US'; $cw = $asm.GetType('Kapsula.Calendar').GetMethod('When').Invoke($null, @($ce, [datetime]'2026-11-14 12:00')); [Threading.Thread]::CurrentThread.CurrentCulture = $was
 T 'календарь: дата события по-русски и в английской Windows' $cw '15 декабря в 9:30'
+
+# --- календарь по ссылке (Calendar.cs): разбор файла iCal, пояса, повторы, слияние с календарём Windows, ссылка и строка в настройках.
+# Время событий переводится в пояс UTC+3 без летнего времени — проверки не зависят от пояса этого компьютера
+$icT = $asm.GetType('Kapsula.Calendar'); $icE = $asm.GetType('Kapsula.CalEvent')
+$icMsk = [TimeZoneInfo]::FindSystemTimeZoneById('Russian Standard Time')
+$icInv = [Globalization.CultureInfo]::InvariantCulture
+function IcsEv([string[]]$l) { "BEGIN:VEVENT`r`n" + ($l -join "`r`n") + "`r`nEND:VEVENT`r`n" }
+function Ics([string[]]$evs) { "BEGIN:VCALENDAR`r`nVERSION:2.0`r`nPRODID:-//test//RU`r`n" + ($evs -join '') + "END:VCALENDAR`r`n" }
+function IcsParse($text, $from, $to) { , $icT.GetMethod('ParseIcs').Invoke($null, @([string]$text, [datetime]$from, [datetime]$to, $icMsk)) }   # запятая — список целиком, а не по одному
+function IcsShow($list) {
+    @($list | ForEach-Object { $icE.GetField('Start').GetValue($_).ToString('dd.MM HH:mm', $icInv) + '–' + $icE.GetField('End').GetValue($_).ToString('dd.MM HH:mm', $icInv) + $(if ($icE.GetField('AllDay').GetValue($_)) { ' весь день' } else { '' }) + ' ' + $icE.GetField('Subject').GetValue($_) }) -join ' | '
+}
+$icBase = Ics @(
+    (IcsEv @('DTSTART;VALUE=DATE:20261128', 'DTEND;VALUE=DATE:20261203', 'SUMMARY:Отпуск')),
+    (IcsEv @('DTSTART:20261101T100000Z', 'DTEND:20261101T110000Z', 'SUMMARY:Давно прошло')),
+    (IcsEv @('DTSTART:20261215T070000Z', 'DTEND:20261215T080000Z', 'SUMMARY:Созвон')),
+    (IcsEv @('DTSTART;TZID=America/New_York:20261215T090000', 'DTEND;TZID=America/New_York:20261215T093000', 'SUMMARY:Врач')),
+    (IcsEv @('DTSTART;TZID="W. Europe Standard Time":20261216T120000', 'DTEND;TZID="W. Europe Standard Time":20261216T130000', 'SUMMARY:Обед\, потом\nзвонок')),
+    (IcsEv @('DTSTART:20261217T183000', 'DTEND:20261217T190000', "SUMMARY:Очень длин`r`n ное название")),
+    (IcsEv @('DTSTART;TZID=Mars/Olympus:20261218T090000', 'DTEND;TZID=Mars/Olympus:20261218T100000')),
+    (IcsEv @('DTSTART;VALUE=DATE:20261220', 'DTEND;VALUE=DATE:20261221', 'SUMMARY:День рождения', 'BEGIN:VALARM', 'ACTION:EMAIL', 'SUMMARY:Напоминание', 'TRIGGER:-PT15M', 'END:VALARM')))
+T 'iCal: UTC, пояса IANA и Windows, без пояса, незнакомый пояс, весь день, перенос строки, \, и \n, напоминание внутри события' (IcsShow (IcsParse $icBase '2026-12-01' '2027-01-01')) ('28.11 00:00–03.12 00:00 весь день Отпуск | 15.12 10:00–15.12 11:00 Созвон | 15.12 17:00–15.12 17:30 Врач | 16.12 14:00–16.12 15:00 Обед, потом звонок | ' +
+    '17.12 18:30–17.12 19:00 Очень длинное название | 18.12 09:00–18.12 10:00 Без названия | 20.12 00:00–21.12 00:00 весь день День рождения')
+T 'iCal: строки с переводом LF тоже читаются' (IcsShow (IcsParse ((Ics @(IcsEv @('DTSTART:20261215T070000Z', 'SUMMARY:Созвон'))).Replace("`r`n", "`n")) '2026-12-01' '2027-01-01')) '15.12 10:00–15.12 10:00 Созвон'
+T 'iCal: не календарь — событий нет' (IcsShow (IcsParse 'просто текст' '2026-12-01' '2027-01-01')) ''
+T 'iCal: каждый день, 3 раза' (IcsShow (IcsParse (Ics @(IcsEv @('DTSTART:20261210T080000Z', 'DTEND:20261210T081500Z', 'RRULE:FREQ=DAILY;COUNT=3', 'SUMMARY:Зарядка'))) '2026-12-01' '2027-01-01')) '10.12 11:00–10.12 11:15 Зарядка | 11.12 11:00–11.12 11:15 Зарядка | 12.12 11:00–12.12 11:15 Зарядка'
+T 'iCal: по будням (каждый день, только пн–пт), 5 раз — через выходные' (IcsShow (IcsParse (Ics @(IcsEv @('DTSTART;TZID=Europe/Moscow:20261211T093000', 'DTEND;TZID=Europe/Moscow:20261211T094500', 'RRULE:FREQ=DAILY;BYDAY=MO,TU,WE,TH,FR;COUNT=5', 'SUMMARY:Стендап'))) '2026-12-01' '2027-01-01')) ('11.12 09:30–11.12 09:45 Стендап | 14.12 09:30–14.12 09:45 Стендап | 15.12 09:30–15.12 09:45 Стендап | ' +
+    '16.12 09:30–16.12 09:45 Стендап | 17.12 09:30–17.12 09:45 Стендап')
+T 'iCal: каждую неделю по пн и ср до 16.12 включительно' (IcsShow (IcsParse (Ics @(IcsEv @('DTSTART;TZID=Europe/Moscow:20261207T100000', 'DTEND;TZID=Europe/Moscow:20261207T103000', 'RRULE:FREQ=WEEKLY;BYDAY=MO,WE;UNTIL=20261216T235959Z', 'SUMMARY:Планёрка'))) '2026-12-01' '2027-01-01')) ('07.12 10:00–07.12 10:30 Планёрка | 09.12 10:00–09.12 10:30 Планёрка | 14.12 10:00–14.12 10:30 Планёрка | 16.12 10:00–16.12 10:30 Планёрка')
+T 'iCal: раз в две недели с января 2025 — сразу к окну, без сдвига' (IcsShow (IcsParse (Ics @(IcsEv @('DTSTART;TZID=Europe/Moscow:20250106T090000', 'DTEND;TZID=Europe/Moscow:20250106T100000', 'RRULE:FREQ=WEEKLY;INTERVAL=2', 'SUMMARY:Ретро'))) '2026-12-01' '2027-01-01')) '07.12 09:00–07.12 10:00 Ретро | 21.12 09:00–21.12 10:00 Ретро'
+T 'iCal: весь день каждую неделю до даты UNTIL включительно' (IcsShow (IcsParse (Ics @(IcsEv @('DTSTART;VALUE=DATE:20261201', 'DTEND;VALUE=DATE:20261202', 'RRULE:FREQ=WEEKLY;UNTIL=20261215', 'SUMMARY:Бассейн'))) '2026-12-01' '2027-01-01')) ('01.12 00:00–02.12 00:00 весь день Бассейн | 08.12 00:00–09.12 00:00 весь день Бассейн | 15.12 00:00–16.12 00:00 весь день Бассейн')
+T 'iCal: повтор после перехода на зимнее время остаётся в 10:00 по Берлину' (IcsShow (IcsParse (Ics @(IcsEv @('DTSTART;TZID=Europe/Berlin:20261019T100000', 'DTEND;TZID=Europe/Berlin:20261019T110000', 'RRULE:FREQ=WEEKLY;COUNT=3', 'SUMMARY:Берлин'))) '2026-10-01' '2026-12-01')) ('19.10 11:00–19.10 12:00 Берлин | 26.10 12:00–26.10 13:00 Берлин | 02.11 12:00–02.11 13:00 Берлин')
+T 'iCal: раз в месяц — пока только первое событие' (IcsShow (IcsParse (Ics @((IcsEv @('DTSTART:20261205T100000Z', 'RRULE:FREQ=MONTHLY;BYMONTHDAY=5', 'SUMMARY:Счета')), (IcsEv @('DTSTART:20261105T100000Z', 'RRULE:FREQ=MONTHLY', 'SUMMARY:Ноябрьское')))) '2026-12-01' '2027-01-01')) '05.12 13:00–05.12 13:00 Счета'
+T 'iCal: «каждый первый понедельник» в неделе не понимаем — только первое событие' (IcsShow (IcsParse (Ics @(IcsEv @('DTSTART:20261207T100000Z', 'RRULE:FREQ=WEEKLY;BYDAY=1MO', 'SUMMARY:Странное'))) '2026-12-01' '2027-01-01')) '07.12 13:00–07.12 13:00 Странное'
+# исключения из повторов (EXDATE), перенесённые и отменённые повторы (RECURRENCE-ID), отменённые события, испорченное событие
+$icWeekly = @('UID:plan-1@test', 'DTSTART;TZID=Europe/Moscow:20261207T100000', 'DTEND;TZID=Europe/Moscow:20261207T103000', 'RRULE:FREQ=WEEKLY;COUNT=3', 'SUMMARY:Планёрка')
+$icNo14 = '07.12 10:00–07.12 10:30 Планёрка | 21.12 10:00–21.12 10:30 Планёрка'
+T 'iCal: EXDATE в поясе события — повтора нет, COUNT его считает' (IcsShow (IcsParse (Ics @(IcsEv ($icWeekly + 'EXDATE;TZID=Europe/Moscow:20261214T100000'))) '2026-12-01' '2027-01-01')) $icNo14
+T 'iCal: EXDATE в UTC для события в своём поясе' (IcsShow (IcsParse (Ics @(IcsEv ($icWeekly + 'EXDATE:20261214T070000Z'))) '2026-12-01' '2027-01-01')) $icNo14
+T 'iCal: несколько EXDATE через запятую' (IcsShow (IcsParse (Ics @(IcsEv @('DTSTART:20261210T080000Z', 'DTEND:20261210T081500Z', 'RRULE:FREQ=DAILY;COUNT=3', 'EXDATE:20261210T080000Z,20261212T080000Z', 'SUMMARY:Зарядка'))) '2026-12-01' '2027-01-01')) '11.12 11:00–11.12 11:15 Зарядка'
+T 'iCal: EXDATE днём у события на весь день' (IcsShow (IcsParse (Ics @(IcsEv @('DTSTART;VALUE=DATE:20261201', 'DTEND;VALUE=DATE:20261202', 'RRULE:FREQ=WEEKLY;UNTIL=20261215', 'EXDATE;VALUE=DATE:20261208', 'SUMMARY:Бассейн'))) '2026-12-01' '2027-01-01')) ('01.12 00:00–02.12 00:00 весь день Бассейн | 15.12 00:00–16.12 00:00 весь день Бассейн')
+$icMoved = IcsEv @('UID:plan-1@test', 'RECURRENCE-ID;TZID=Europe/Moscow:20261214T100000', 'DTSTART;TZID=Europe/Moscow:20261215T120000', 'DTEND;TZID=Europe/Moscow:20261215T123000', 'SUMMARY:Планёрка')
+T 'iCal: перенесённый повтор — только на новом месте (замена в файле раньше самого события)' (IcsShow (IcsParse (Ics @($icMoved, (IcsEv $icWeekly))) '2026-12-01' '2027-01-01')) '07.12 10:00–07.12 10:30 Планёрка | 15.12 12:00–15.12 12:30 Планёрка | 21.12 10:00–21.12 10:30 Планёрка'
+T 'iCal: RECURRENCE-ID в UTC тоже находит свой повтор' (IcsShow (IcsParse (Ics @((IcsEv $icWeekly), (IcsEv @('UID:plan-1@test', 'RECURRENCE-ID:20261214T070000Z', 'DTSTART:20261214T090000Z', 'SUMMARY:Планёрка позже')))) '2026-12-01' '2027-01-01')) '07.12 10:00–07.12 10:30 Планёрка | 14.12 12:00–14.12 12:00 Планёрка позже | 21.12 10:00–21.12 10:30 Планёрка'
+T 'iCal: замена чужого события (другой UID) повтор не трогает' (IcsShow (IcsParse (Ics @((IcsEv $icWeekly), (IcsEv @('UID:other@test', 'RECURRENCE-ID;TZID=Europe/Moscow:20261214T100000', 'DTSTART;TZID=Europe/Moscow:20261216T100000', 'SUMMARY:Другое')))) '2026-12-08' '2026-12-17')) '14.12 10:00–14.12 10:30 Планёрка | 16.12 10:00–16.12 10:00 Другое'
+T 'iCal: отменённый повтор — его нет совсем' (IcsShow (IcsParse (Ics @((IcsEv $icWeekly), (IcsEv @('UID:plan-1@test', 'RECURRENCE-ID;TZID=Europe/Moscow:20261214T100000', 'DTSTART;TZID=Europe/Moscow:20261214T100000', 'STATUS:CANCELLED', 'SUMMARY:Планёрка')))) '2026-12-01' '2027-01-01')) $icNo14
+T 'iCal: отменённое событие не показываем' (IcsShow (IcsParse (Ics @((IcsEv @('DTSTART:20261215T070000Z', 'STATUS:CANCELLED', 'SUMMARY:Отменили')), (IcsEv @('DTSTART:20261216T070000Z', 'STATUS:CONFIRMED', 'SUMMARY:Состоится')))) '2026-12-01' '2027-01-01')) '16.12 10:00–16.12 10:00 Состоится'
+T 'iCal: испорченное событие (огромный INTERVAL) не роняет календарь' (IcsShow (IcsParse (Ics @((IcsEv @('DTSTART:20261210T080000Z', 'RRULE:FREQ=DAILY;INTERVAL=2000000000', 'SUMMARY:Сломанное')), (IcsEv @('DTSTART:20261215T070000Z', 'DTEND:20261215T080000Z', 'SUMMARY:Созвон')))) '2026-12-01' '2027-01-01')) '10.12 11:00–10.12 11:00 Сломанное | 15.12 10:00–15.12 11:00 Созвон'
+# календарь Windows и по ссылке — одним списком: одно и то же событие (тот же календарь подключён и к Windows) — один раз
+$icA = IcsParse (Ics @(IcsEv @('DTSTART:20261215T070000Z', 'DTEND:20261215T080000Z', 'SUMMARY:Созвон'))) '2026-12-01' '2027-01-01'
+$icB = IcsParse (Ics @((IcsEv @('DTSTART:20261214T070000Z', 'SUMMARY:Раньше')), (IcsEv @('DTSTART:20261215T070000Z', 'DTEND:20261215T080000Z', 'SUMMARY:Созвон')))) '2026-12-01' '2027-01-01'
+T 'iCal: слияние — без повторов и по времени' (IcsShow ($icT.GetMethod('Merge').Invoke($null, @($icA, $icB)))) '14.12 10:00–14.12 10:00 Раньше | 15.12 10:00–15.12 11:00 Созвон'
+# часовые пояса: имена Windows (Outlook) и IANA (Google); незнакомый — нет пояса
+T 'iCal: пояс IANA → Windows' ($icT.GetMethod('Zone').Invoke($null, @('Europe/Moscow'))).Id 'Russian Standard Time'
+T 'iCal: пояс по имени Windows' ($icT.GetMethod('Zone').Invoke($null, @('Russian Standard Time'))).Id 'Russian Standard Time'
+T 'iCal: незнакомый пояс — нет' ($null -eq $icT.GetMethod('Zone').Invoke($null, @('Mars/Olympus'))) $true
+# ссылка: webcal:// — это https://; не ссылка — null и мягкое предупреждение
+$icUrl = $icT.GetMethod('FeedHttpUrl')
+T 'iCal: webcal:// превращается в https://' ($icUrl.Invoke($null, @('  webcal://example.com/cal/basic.ics '))) 'https://example.com/cal/basic.ics'
+T 'iCal: https-ссылка остаётся как есть' ($icUrl.Invoke($null, @('https://calendar.google.com/calendar/ical/a%40b.c/private-x/basic.ics'))) 'https://calendar.google.com/calendar/ical/a%40b.c/private-x/basic.ics'
+T 'iCal: не ссылка — null' ((@('ftp://example.com/a.ics', 'просто текст', '') | ForEach-Object { $null -eq $icUrl.Invoke($null, @([string]$_)) }) -join ',') 'True,True,True'
+T 'iCal: предупреждение, если вставили не ссылку' (($icT.GetMethod('UrlHint').Invoke($null, @('abc'))).Contains('не ссылка на календарь')) $true
+T 'iCal: у ссылки предупреждения нет' ($icT.GetMethod('UrlHint').Invoke($null, @('webcal://example.com/a.ics'))) ''
+# почему не скачалось и что пишет строка под ссылкой
+$icWhy = $icT.GetMethod('FeedReason')
+T 'iCal: по ссылке не календарь' ($icWhy.Invoke($null, @([IO.InvalidDataException]::new('по ссылке не календарь')))) 'по ссылке не календарь'
+T 'iCal: сервер молчит' ($icWhy.Invoke($null, @([Net.WebException]::new('x', [Net.WebExceptionStatus]::Timeout)))) 'сервер не ответил'
+T 'iCal: нет интернета' ($icWhy.Invoke($null, @([Net.WebException]::new('x', [Net.WebExceptionStatus]::NameResolutionFailure)))) 'нет связи с сервером'
+T 'iCal: нет защищённого соединения' ($icWhy.Invoke($null, @([Net.WebException]::new('x', [Net.WebExceptionStatus]::TrustFailure)))) 'нет защищённого соединения с сервером'
+T 'iCal: прочее' ($icWhy.Invoke($null, @([Exception]::new('x')))) 'ошибка при скачивании'
+$icSt = $icT.GetMethod('FeedStatus'); $icNow = [datetime]'2026-12-15 15:00'
+T 'iCal: ссылки нет — строки нет' ($icSt.Invoke($null, @($false, 0, [datetime]::MinValue, $null, $icNow))) ''
+T 'iCal: ещё не скачан' ($icSt.Invoke($null, @($true, 0, [datetime]::MinValue, $null, $icNow))) 'Загружаю календарь…'
+T 'iCal: не скачался ни разу' ($icSt.Invoke($null, @($true, 0, [datetime]::MinValue, 'сервер не ответил', $icNow))) 'Не удалось загрузить: сервер не ответил.'
+T 'iCal: скачан сегодня' ($icSt.Invoke($null, @($true, 3, [datetime]'2026-12-15 14:05', $null, $icNow))) 'Обновлено в 14:05 · впереди событий: 3.'
+T 'iCal: скачан вчера, сегодня не скачивается' ($icSt.Invoke($null, @($true, 0, [datetime]'2026-12-14 9:05', 'нет связи с сервером', $icNow))) 'Обновлено 14 декабря в 9:05 · впереди событий: 0. Обновить не удалось: нет связи с сервером.'
+T 'iCal: причина в строке под ссылкой — без «не удалось» дважды' ($icSt.Invoke($null, @($true, 0, [datetime]::MinValue, ($icWhy.Invoke($null, @([Exception]::new('x')))), $icNow))) 'Не удалось загрузить: ошибка при скачивании.'
+
+# --- проверка камеры из настроек (PhoneCam.cs): страница ищет «Kapsula Camera» и сообщает, что вышло, — подпись по-русски
+$pcT = $asm.GetType('Kapsula.PhoneCam')
+function PvT($m) { $pcT.GetMethod('PreviewText').Invoke($null, @([string]$m)) }
+T 'камера: проверка включается' (PvT 'start') 'Включаю камеру…'
+T 'камера: картинка есть — размер и что камера выключится' (PvT 'ok 1280x720') 'Так «Kapsula Camera» видят Discord, Zoom и браузеры · 1280×720. Камера выключится, когда вы закроете это окно.'
+T 'камера: браузер не видит камеру' ((PvT 'nocam').Contains('не видит «Kapsula Camera»')) $true
+T 'камера: Windows запретила камеры' ((PvT 'err NotAllowedError').Contains('«Конфиденциальность и защита» → «Камера»')) $true
+T 'камера: камера занята' ((PvT 'err NotReadableError').StartsWith('Камера занята')) $true
+T 'камера: незнакомая ошибка — без английского' (PvT 'err WeirdError') 'Камера не включилась. Закройте окно и откройте проверку снова.'
+T 'камера: без браузера' ((PvT 'nobrowser').Contains('WebView2')) $true
+$pvPage = $pcT.GetMethod('PreviewPage').Invoke($null, @())
+T 'камера: страница открывает только «Kapsula Camera» и без микрофона' ($pvPage.Contains("indexOf('Kapsula')") -and $pvPage.Contains('audio:false') -and -not $pvPage.Contains('audio:true')) $true
 
 # --- расход Claude Code: из строки журнала берутся только числа токенов; один ответ считается один раз, вчерашние не считаются
 $cu = $asm.GetType('Kapsula.ClaudeUsage')
@@ -450,6 +755,27 @@ $exifImg = $asm.GetType('Kapsula.IslandWindow').GetMethod('LoadImage', [Reflecti
 T 'полка: фото с пометкой EXIF 6 открывается повёрнутым' ("$($exifImg.PixelWidth)x$($exifImg.PixelHeight)") '20x40'
 Remove-Item $exifJpg -ErrorAction SilentlyContinue
 
+# --- буфер: отпечаток картинки для поиска дублей — по размеру и строкам кадра, а не по всем точкам (IslandWindow.ClipHash)
+# $val — «надпись» 12×16 точек посередине снимка 1920×1080 (одна цифра в строке текста), -1 — без неё
+function ClipPic([int]$w, [int]$h, [int]$val) {
+    $stride = $w * 4
+    $px = New-Object byte[] ($stride * $h)
+    if ($val -ge 0) { for ($y = 530; $y -lt 546; $y++) { for ($x = 900; $x -lt 912; $x++) { $o = $y * $stride + $x * 4; $px[$o] = $val; $px[$o + 1] = $val; $px[$o + 2] = $val } } }
+    [System.Windows.Media.Imaging.BitmapSource]::Create($w, $h, 96, 96, [System.Windows.Media.PixelFormats]::Bgr32, $null, $px, $stride)
+}
+function ClipHash($img) { (Call 'IslandWindow' 'ClipHash' @($img)).Result }
+$chA = ClipHash (ClipPic 1920 1080 200)
+T 'буфер: та же картинка ещё раз — тот же отпечаток' (ClipHash (ClipPic 1920 1080 200)) $chA
+T 'буфер: поменялась одна цифра в строке текста посередине — другой отпечаток' ((ClipHash (ClipPic 1920 1080 90)) -ne $chA) $true
+T 'буфер: без надписи — другой отпечаток' ((ClipHash (ClipPic 1920 1080 -1)) -ne $chA) $true
+T 'буфер: те же точки, другой размер — другой отпечаток' ((ClipHash (ClipPic 200 100 -1)) -ne (ClipHash (ClipPic 100 200 -1))) $true
+# одна картинка в разных форматах буфера (с альфа-каналом и без) — один отпечаток
+$chPx = New-Object byte[] (64 * 4 * 48)
+for ($i = 0; $i -lt 64 * 48; $i++) { $chPx[$i * 4] = [byte](($i * 7) % 256); $chPx[$i * 4 + 1] = [byte](($i * 3) % 256); $chPx[$i * 4 + 2] = 77; $chPx[$i * 4 + 3] = 255 }
+$chBgr = [System.Windows.Media.Imaging.BitmapSource]::Create(64, 48, 96, 96, [System.Windows.Media.PixelFormats]::Bgr32, $null, $chPx, 256)
+$chBgra = [System.Windows.Media.Imaging.BitmapSource]::Create(64, 48, 96, 96, [System.Windows.Media.PixelFormats]::Bgra32, $null, $chPx, 256)
+T 'буфер: та же картинка с альфа-каналом — тот же отпечаток' (ClipHash $chBgra) (ClipHash $chBgr)
+
 # --- батарея ноутбука: сколько осталось и значок заряда
 $iwT = $asm.GetType('Kapsula.IslandWindow')
 T 'уведомления: вчерашнее — с днём' ($iwT.GetMethod('NotifAgo', [Reflection.BindingFlags]'NonPublic,Static').Invoke($null, @((Get-Date).Date.AddDays(-1).AddHours(14).AddMinutes(5)))) 'вчера, 14:05'
@@ -477,6 +803,218 @@ T 'сеть: килобайты' ($rt.Invoke($null, @([double]51200))) '50 КБ/
 T 'сеть: мегабайты' ($rt.Invoke($null, @([double]2516582.4))) '2,4 МБ/с'
 T 'сеть: 999 КБ/с — ещё килобайты' ($rt.Invoke($null, @([double](999 * 1024)))) '999 КБ/с'
 T 'сеть: с 1000 КБ/с — мегабайты' ($rt.Invoke($null, @([double](1000 * 1024)))) '1,0 МБ/с'
+
+# --- Wi-Fi (Net.cs): разбор вывода netsh на русском и английском — Windows пишет его на своём языке, поэтому Wifi опирается
+# на форму строк, а не на слова. Образцы — как у netsh; имя сети с «:», эмодзи и «—», скрытая сеть без имени, точка доступа
+# с двумя частотами (берётся сильный сигнал), строки «Bss Load» с «%» в скобках. netsh здесь не запускается
+$wifiNetsEn = @'
+
+Interface name : Wi-Fi
+There are 4 networks currently visible.
+
+SSID 1 : HomeNet
+    Network type            : Infrastructure
+    Authentication          : WPA2-Personal
+    Encryption              : CCMP
+    BSSID 1                 : a4:2b:b0:11:22:33
+         Signal             : 62%
+         Radio type         : 802.11ac
+         Band               : 5 GHz
+         Channel            : 36
+         Bss Load:
+             Connected Stations:        3
+             Channel Utilization:       38 (14 %)
+             Medium Available Capacity: 0 (0 us/s)
+         Basic rates (Mbps) : 6 12 24
+         Other rates (Mbps) : 9 18 36 48 54
+    BSSID 2                 : a4:2b:b0:11:22:34
+         Signal             : 91%
+         Radio type         : 802.11n
+         Band               : 2.4 GHz
+         Channel            : 6
+         Basic rates (Mbps) : 1 2 5.5 11
+         Other rates (Mbps) : 6 9 12 18 24 36 48 54
+
+SSID 2 : Cafe: guests
+    Network type            : Infrastructure
+    Authentication          : Open
+    Encryption              : None
+    BSSID 1                 : 10:20:30:40:50:60
+         Signal             : 40%
+         Radio type         : 802.11n
+         Band               : 2.4 GHz
+         Channel            : 11
+
+SSID 3 :
+    Network type            : Infrastructure
+    Authentication          : WPA2-Personal
+    Encryption              : CCMP
+    BSSID 1                 : 70:80:90:a0:b0:c0
+         Signal             : 99%
+         Radio type         : 802.11ax
+         Band               : 5 GHz
+         Channel            : 44
+
+SSID 4 : Дом 🏠 — 5G
+    Network type            : Infrastructure
+    Authentication          : WPA3-Personal
+    Encryption              : CCMP
+    BSSID 1                 : de:ad:be:ef:00:01
+         Signal             : 75%
+         Radio type         : 802.11ax
+         Band               : 5 GHz
+         Channel            : 149
+'@
+$wifiNetsRu = @'
+
+Имя интерфейса : Беспроводная сеть
+В настоящее время видно сетей: 3.
+
+SSID 1 : Кафе: гости
+    Тип сети                : Инфраструктура
+    Проверка подлинности    : Открыть
+    Шифрование              : Нет
+    BSSID 1                 : 10:20:30:40:50:60
+         Сигнал             : 88%
+         Тип радио          : 802.11n
+         Диапазон           : 2,4 ГГц
+         Канал              : 11
+         Базовая скорость (Мбит/с) : 1 2 5.5 11
+         Другие скорости (Мбит/с)  : 6 9 12 18 24 36 48 54
+
+SSID 2 : Дом 🏠
+    Тип сети                : Инфраструктура
+    Проверка подлинности    : WPA2-Personal
+    Шифрование              : CCMP
+    BSSID 1                 : de:ad:be:ef:00:01
+         Сигнал             : 54%
+         Тип радио          : 802.11ac
+         Диапазон           : 5 ГГц
+         Канал              : 36
+
+SSID 3 : Офис
+    Тип сети                : Инфраструктура
+    Проверка подлинности    : Открытая
+    Шифрование              : Нет
+    BSSID 1                 : 01:02:03:04:05:06
+         Сигнал             : 30%
+'@
+function WifiNets([string]$text) { ((Call 'Wifi' 'ParseNetworks' @($text)).Result | ForEach-Object { "$($_.Ssid) $($_.Signal) $(if ($_.Secure) { 'с паролем' } else { 'открытая' })" }) -join ' | ' }
+T 'wi-fi: сети по-английски — по силе сигнала, скрытая без имени пропущена' (WifiNets $wifiNetsEn) 'HomeNet 91 с паролем | Дом 🏠 — 5G 75 с паролем | Cafe: guests 40 открытая'
+T 'wi-fi: сети по-русски — «Открыть» и «Открытая» без пароля' (WifiNets $wifiNetsRu) 'Кафе: гости 88 открытая | Дом 🏠 54 с паролем | Офис 30 открытая'
+T 'wi-fi: вывод с переводами строк Windows (\r\n) — то же' (WifiNets $wifiNetsRu.Replace("`n", "`r`n")) (WifiNets $wifiNetsRu)
+T 'wi-fi: сетей нет — пустой список' (WifiNets "`r`nИмя интерфейса : Беспроводная сеть`r`nВ настоящее время видно сетей: 0.`r`n") ''
+$wifiIfEn = @'
+
+There is 1 interface on the system:
+
+    Name                   : Wi-Fi
+    Description            : Intel(R) Wi-Fi 6 AX201 160MHz
+    GUID                   : 5f3c2a10-1b2c-4d5e-8f90-a1b2c3d4e5f6
+    Physical address       : 8c:c6:81:aa:bb:cc
+    Interface type         : Primary
+    State                  : connected
+    SSID                   : Cafe: guests
+    AP BSSID               : 10:20:30:40:50:60
+    Band                   : 2.4 GHz
+    Channel                : 11
+    Network type           : Infrastructure
+    Radio type             : 802.11n
+    Authentication         : Open
+    Cipher                 : None
+    Connection mode        : Profile
+    Receive rate (Mbps)    : 144.4
+    Transmit rate (Mbps)   : 144.4
+    Signal                 : 40%
+    Profile                : Cafe: guests
+    QoS MSCS Configured         : 0
+    QoS Map Configured          : 0
+    QoS Map Allowed by Policy   : 0
+
+    Hosted network status  : Not available
+'@
+$wifiIfRu = @'
+
+В системе 1 интерфейс:
+
+    Имя                    : Беспроводная сеть
+    Описание               : Intel(R) Wi-Fi 6 AX201 160MHz
+    GUID                   : 5f3c2a10-1b2c-4d5e-8f90-a1b2c3d4e5f6
+    Физический адрес       : 8c:c6:81:aa:bb:cc
+    Тип интерфейса         : Основной
+    Состояние              : подключено
+    SSID                   : Дом 🏠
+    BSSID                  : de:ad:be:ef:00:01
+    Тип сети               : Инфраструктура
+    Тип радио              : 802.11ac
+    Проверка подлинности   : WPA2-Personal
+    Шифр                   : CCMP
+    Режим подключения      : Автоматическое подключение
+    Канал                  : 36
+    Скорость приема (Мбит/с)    : 866.7
+    Скорость передачи (Мбит/с)  : 866.7
+    Сигнал                 : 54%
+    Профиль                : Дом 🏠
+
+    Состояние размещенной сети  : Недоступно
+'@
+$wifiIfOff = @'
+
+There is 1 interface on the system:
+
+    Name                   : Wi-Fi
+    Description            : Intel(R) Wi-Fi 6 AX201 160MHz
+    GUID                   : 5f3c2a10-1b2c-4d5e-8f90-a1b2c3d4e5f6
+    Physical address       : 8c:c6:81:aa:bb:cc
+    Interface type         : Primary
+    State                  : disconnected
+    Radio status           : Hardware On
+                             Software On
+
+    Hosted network status  : Not available
+'@
+T 'wi-fi: текущая сеть по-английски — имя с «:» целиком, «AP BSSID» не путается с SSID' (Call 'Wifi' 'ParseCurrent' @($wifiIfEn)).Result 'Cafe: guests'
+T 'wi-fi: текущая сеть по-русски — с эмодзи' (Call 'Wifi' 'ParseCurrent' @($wifiIfRu.Replace("`n", "`r`n"))).Result 'Дом 🏠'
+T 'wi-fi: не подключено — текущей сети нет' ($null -eq (Call 'Wifi' 'ParseCurrent' @($wifiIfOff)).Result) $true
+$wifiProfEn = @'
+
+Profiles on interface Wi-Fi:
+
+Group policy profiles (read only)
+---------------------------------
+    <None>
+
+User profiles
+-------------
+    All User Profile     : HomeNet
+    All User Profile     : Cafe: guests
+    All User Profile     : Дом 🏠 — 5G
+'@
+$wifiProfRu = @'
+
+Профили интерфейса Беспроводная сеть:
+
+Профили групповой политики (только чтение)
+---------------------------------
+    <Нет>
+
+Профили пользователей
+---------------------
+    Все профили пользователей     : Кафе: гости
+    Все профили пользователей     : Дом 🏠
+'@
+T 'wi-fi: сохранённые сети по-английски' ((Call 'Wifi' 'ParseProfiles' @($wifiProfEn)).Result -join ' | ') 'HomeNet | Cafe: guests | Дом 🏠 — 5G'
+T 'wi-fi: сохранённые сети по-русски' ((Call 'Wifi' 'ParseProfiles' @($wifiProfRu.Replace("`n", "`r`n"))).Result -join ' | ') 'Кафе: гости | Дом 🏠'
+
+# --- тексты песен (Media.cs, Lyrics.Parse): формат LRC — метка [мм:сс.сс] перед строкой
+$lyP = $asm.GetType('Kapsula.Lyrics').GetMethod('Parse', [Reflection.BindingFlags]'NonPublic,Static')
+function Lrc($s) { $a = New-Object object[] 1; $a[0] = $s; $r = $lyP.Invoke($null, $a); if ($null -eq $r) { return 'нет' }; ($r | ForEach-Object { "$($_.T) $($_.Text)" }) -join ' | ' }
+$lrcText = "[ti:Песня]`n[ar:Исполнитель]`n[length: 03:20]`n[00:12.50]Первая строка`r`n[00:05.00][00:30.00]  Припев  `n[01:02,50]`n[00:20.123]Вторая: с двоеточием`nстрока без метки`n"
+T 'тексты: по времени, несколько меток в строке, «,» в долях секунды, пустая строка — «♪», служебные метки пропущены' (Lrc $lrcText) '5 Припев | 12.5 Первая строка | 20.123 Вторая: с двоеточием | 30 Припев | 62.5 ♪'
+T 'тексты: минуты больше часа' (Lrc '[75:01]Долгий трек') '4501 Долгий трек'
+T 'тексты: текста нет' (Lrc $null) 'нет'
+T 'тексты: пустой текст' (Lrc '') 'нет'
+T 'тексты: ни одной метки времени (несинхронный текст)' (Lrc "просто слова`nбез меток") 'нет'
 
 # --- Подключён ли Discord (сборку ставит core.txt, Kapsula только смотрит): отметка kapsula.txt и наша сборка в Vencord\dist
 $db = $asm.GetType('Kapsula.DiscordBuild')
@@ -597,6 +1135,29 @@ T 'праздник: счётчик за сегодня' ($dc.Invoke($null, @('2
 T 'праздник: вчерашний счётчик не в счёт' ($dc.Invoke($null, @('20261113:5', '20261114'))) 0
 T 'праздник: счётчика ещё нет' ($dc.Invoke($null, @('', '20261114'))) 0
 T 'праздник: испорченный счётчик — ноль' ($dc.Invoke($null, @('20261114:abc', '20261114'))) 0
+
+# --- задачи в настройках (Tasks.ToStore, FromStore — то, что пишут Save и читает Load): задачи через «¦», поля через «~»,
+# переводы строк заметки — «¶». Свои «~» и «¦» в тексте и заметке строку не ломают. Только строки: настоящие настройки не трогаются
+$tkFrom = $tk.GetMethod('FromStore'); $tkTo = $tk.GetMethod('ToStore'); $tkDay = [datetime]'2026-12-15'
+function TkFrom([string]$s) { return ,($tkFrom.Invoke($null, @($s, $tkDay))) }   # список — без разворачивания
+function TkTo($list) { $a = New-Object object[] 2; $a[0] = $list.PSObject.BaseObject; $a[1] = $tkDay; return $tkTo.Invoke($null, $a) }
+function TkSet($t, $field, $value) { $t.GetType().GetField($field).SetValue($t, $value) }
+function TkLine($t) { $t.Id + ' ' + $(if ($t.Done) { 'сделана' } else { 'нет' }) + ' ' + $t.Day.ToString('yyyy-MM-dd') + ' ' + $(if ($null -ne $t.Time) { ([TimeSpan]$t.Time).ToString('hh\:mm') } else { '-' }) + ' ' + $t.Text + ' [' + $t.Repeat + '] {' + $t.Note.Replace("`n", '/') + '}' }
+$tkSeed = 'a1~0~20261215~0930~Созвон~~Взять ноутбук¶и зарядку¦b2~1~20261214~~Отчёт¦c3~0~20261201~~Две недели назад¦d4~0~20261208~1000~Планёрка~w:0¦e5~0~20261130~~Пятнадцать дней назад~¦f6~0~2026-12-15~~Битая дата¦g7~0~20261216¦h8~0~99991231~~Когда-нибудь'
+$tkL = TkFrom $tkSeed
+T 'задачи: из настроек — битые записи пропущены' $tkL.Count 6
+T 'задачи: из настроек — время, заметка с переводом строки, сделанная' ((TkLine $tkL[0]) + ' | ' + (TkLine $tkL[1])) 'a1 нет 2026-12-15 09:30 Созвон [] {Взять ноутбук/и зарядку} | b2 сделана 2026-12-14 - Отчёт [] {}'
+T 'задачи: повторяющаяся из прошлого — на ближайший раз (понедельник)' (TkLine $tkL[3]) 'd4 нет 2026-12-21 10:00 Планёрка [w:0] {}'
+T 'задачи: «когда-нибудь» — с датой 31.12.9999' (TkLine $tkL[5]) 'h8 нет 9999-12-31 - Когда-нибудь [] {}'
+TkSet $tkL[0] 'Text' 'Купить ~ хлеб ¦ молоко'
+TkSet $tkL[0] 'Note' "шаг 1 ~ потом¦ещё`r`nвторая строка`nтретья"
+$tkS = TkTo $tkL
+T 'задачи: в настройки — старше двух недель без повтора не пишется, «~» и «¦» — «-» и «|», переводы строк — «¶»' $tkS 'a1~0~20261215~0930~Купить - хлеб | молоко~~шаг 1 - потом|ещё¶вторая строка¶третья¦b2~1~20261214~~Отчёт¦c3~0~20261201~~Две недели назад¦d4~0~20261221~1000~Планёрка~w:0¦h8~0~99991231~~Когда-нибудь'
+T 'задачи: в настройки — одной строкой (Store.Format заменил бы переводы строк пробелами)' ($tkS.Contains("`n") -or $tkS.Contains("`r")) $false
+$tkL2 = TkFrom $tkS
+T 'задачи: туда и обратно — заметка со своими «~», «¦» и тремя строками' (TkLine $tkL2[0]) 'a1 нет 2026-12-15 09:30 Купить - хлеб | молоко [] {шаг 1 - потом|ещё/вторая строка/третья}'
+T 'задачи: туда и обратно — остальные как были' ((@($tkL2 | Select-Object -Skip 1) | ForEach-Object { TkLine $_ }) -join ' | ') ((@($tkL | Select-Object -Skip 1 | Where-Object { $_.Id -ne 'e5' }) | ForEach-Object { TkLine $_ }) -join ' | ')
+T 'задачи: настроек ещё нет — пусто' (TkFrom '').Count 0
 
 # --- Погладить зверька: курсор ходит над ним туда-сюда (каждые 33 мс, как опрос острова)
 $stT = $asm.GetType('Kapsula.Stroke')
@@ -1006,6 +1567,51 @@ T 'библиотека: заданная группа (игры Steam) глав
 $gi.Key = 'steam:570'; $back2 = $fl.Invoke($null, @(,$tl.Invoke($null, @(,$gi))))
 T 'библиотека: группа игры переживает список на диске' ($back2.Group + '|' + $back2.Key) 'Игры|steam:570'
 T 'библиотека: список прежней версии (6 полей) читается' ($fl.Invoke($null, @(,"k`tИмя`tp`tt`ta`tf"))).Group ''
+$gi.Icon = 'D:\SteamLibrary\steamapps\common\Hozy\Hozy.exe'; $back3 = $fl.Invoke($null, @(,$tl.Invoke($null, @(,$gi))))
+T 'библиотека: найденный exe игры переживает список на диске' $back3.Icon 'D:\SteamLibrary\steamapps\common\Hozy\Hozy.exe'
+T 'библиотека: список прежней версии (7 полей) — exe ищется заново' ($fl.Invoke($null, @(,"k`tИмя`tp`tt`ta`tf`tИгры"))).Icon ''
+# перечитывать ли список при открытии: не собирали, прошло 10 минут, поменялись папки «Пуска»; иначе — нет
+$rso = $libT.GetMethod('RescanOnOpen')
+function RSO($at, $now, $was, $is) { $rso.Invoke($null, @([int]$at, [int]$now, [long]$was, [long]$is)) }
+T 'библиотека: при открытии — списка ещё не собирали' (RSO 0 5000 0 0) $true
+T 'библиотека: при открытии — минуту назад, ярлыки те же — не перечитывать' (RSO 1001 61001 7 7) $false
+T 'библиотека: при открытии — 10 минут назад — перечитать' (RSO 1001 601001 7 7) $true
+T 'библиотека: при открытии — в «Пуске» поменялись ярлыки — перечитать' (RSO 1001 2001 7 8) $true
+T 'библиотека: при открытии — через переполнение счётчика времени' ("" + (RSO 2147483001 -2147483000 7 7) + ';' + (RSO -2147483000 2147483001 7 7)) 'False;True'
+# отпечаток папок «Пуска» (IslandWindow.DirStamp): ярлык в подпапке появился или пропал — отпечаток другой; на временной папке
+$tmpDs = Join-Path ([IO.Path]::GetTempPath()) ('kapsula-stamp-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force (Join-Path $tmpDs 'Vendor\App') | Out-Null
+foreach ($d in $tmpDs, (Join-Path $tmpDs 'Vendor'), (Join-Path $tmpDs 'Vendor\App')) { (Get-Item $d).LastWriteTimeUtc = [DateTime]::new(2026, 1, 1, 0, 0, 0, [DateTimeKind]::Utc) }
+function DS { (Call 'IslandWindow' 'DirStamp' @([string]$tmpDs)).Result }
+$ds0 = DS
+T 'библиотека: отпечаток папок — ничего не менялось, тот же' (DS) $ds0
+'x' | Set-Content (Join-Path $tmpDs 'Vendor\App\App.lnk')
+$ds1 = DS
+T 'библиотека: отпечаток папок — ярлык в подпапке появился' ($ds1 -ne $ds0) $true
+New-Item -ItemType Directory -Force (Join-Path $tmpDs 'Vendor\Second') | Out-Null
+T 'библиотека: отпечаток папок — новая подпапка' ((DS) -ne $ds1) $true
+T 'библиотека: отпечаток папок — нет папки, не падает' ((Call 'IslandWindow' 'DirStamp' @([string](Join-Path $tmpDs 'нет такой'))).Result) 17
+Remove-Item -Recurse -Force $tmpDs
+# отпечаток мест со списком программ (IslandWindow.SourcesStamp): steamapps, манифесты Epic и папки программ магазина —
+# без обхода вглубь. Новый appmanifest_*.acf меняет отпечаток, файл в папке самой игры — нет; на временной папке
+$tmpSs = Join-Path ([IO.Path]::GetTempPath()) ('kapsula-sources-' + [Guid]::NewGuid().ToString('N'))
+$ssApps = Join-Path $tmpSs 'steamapps'
+New-Item -ItemType Directory -Force (Join-Path $ssApps 'common\Game') | Out-Null
+foreach ($d in $ssApps, (Join-Path $ssApps 'common'), (Join-Path $ssApps 'common\Game')) { (Get-Item $d).LastWriteTimeUtc = [DateTime]::new(2026, 1, 1, 0, 0, 0, [DateTimeKind]::Utc) }
+$ssM = $asm.GetType('Kapsula.IslandWindow').GetMethod('SourcesStamp')
+function SS {
+    $sa = New-Object object[] 2
+    $sa[0] = [string[]]@(); $sa[1] = [string[]]@($ssApps, (Join-Path $tmpSs 'нет такой'))
+    $ssM.Invoke($null, $sa)
+}
+$ss0 = SS
+T 'библиотека: отпечаток мест — ничего не менялось, тот же' (SS) $ss0
+'x' | Set-Content (Join-Path $ssApps 'common\Game\save.dat')
+T 'библиотека: отпечаток мест — файл в папке игры не в счёт' (SS) $ss0
+'x' | Set-Content (Join-Path $ssApps 'appmanifest_570.acf')
+T 'библиотека: отпечаток мест — новая игра Steam (appmanifest)' ((SS) -ne $ss0) $true
+T 'библиотека: время папки — нет папки, 0' ((Call 'IslandWindow' 'DirTime' @([string](Join-Path $tmpSs 'нет такой'))).Result) 0
+Remove-Item -Recurse -Force $tmpSs
 # --- Хаб dev.txt: что Kapsula рассказывает другим приложениям (CoreHub.cs) — музыка, погода, календарь, непрочитанное, нагрузка
 Add-Type -AssemblyName System.Web.Extensions
 $chT = $asm.GetType('Kapsula.CoreHub')
@@ -1186,6 +1792,25 @@ T 'хаб: нагрузка — без видеокарты и пока без �
 $ll = $chT.GetMethod('LoadLine')
 T 'нагрузка в игре: строка' ($ll.Invoke($null, @([double]0.35, 66, 48))) 'ЦП 35% · ГП 66% · ОЗУ 48%'
 T 'нагрузка в игре: без видеокарты' ($ll.Invoke($null, @([double]0.05, -1, 100))) 'ЦП 5% · ОЗУ 100%'
+# видеокарта (Overlays.cs, IslandWindow.GpuSum): разница двух снимков «GPU Engine» по каждому движку, как в Диспетчере задач.
+# Счётчик «Utilization Percentage» — время работы движка в 100 нс; за секунду (10 000 000) движок работал $busy
+function GpuSnap([object[]]$engines) {
+    $d = [System.Collections.Generic.Dictionary[string, System.Diagnostics.CounterSample]]::new()
+    foreach ($e in $engines) { $d[$e[0]] = New-Object System.Diagnostics.CounterSample ([long]$e[1], [long]0, [long]10000000, [long]10000000, [long]0, [long]$e[2], ([System.Diagnostics.PerformanceCounterType]::Timer100Ns)) }
+    ,$d
+}
+function GpuSum($prev, $cur) { (Call 'IslandWindow' 'GpuSum' @($prev, $cur)).Result }
+$g0 = GpuSnap @(@('pid_1_eng_0_engtype_3D', 0, 0), @('pid_2_eng_0_engtype_3D', 0, 0), @('pid_3_eng_0_engtype_3D', 0, 0))
+T 'видеокарта: два движка по 25 % за секунду — 50 %' (GpuSum $g0 (GpuSnap @(@('pid_1_eng_0_engtype_3D', 2500000, 10000000), @('pid_2_eng_0_engtype_3D', 2500000, 10000000)))) 50
+T 'видеокарта: движок нового процесса (без пары в прошлом снимке) пропускается' (GpuSum $g0 (GpuSnap @(@('pid_1_eng_0_engtype_3D', 3000000, 10000000), @('pid_9_eng_0_engtype_3D', 9000000, 10000000)))) 30
+T 'видеокарта: больше 100 % не бывает' (GpuSum $g0 (GpuSnap @(@('pid_1_eng_0_engtype_3D', 8000000, 10000000), @('pid_2_eng_0_engtype_3D', 8000000, 10000000)))) 100
+T 'видеокарта: снимки без движков — 0' (GpuSum (GpuSnap @()) (GpuSnap @())) 0
+# прошлый снимок годится для разницы, только если он свежий; иначе замер снимает два своих с короткой паузой (GpuPrevFresh)
+function GPF($has, $since) { (Call 'IslandWindow' 'GpuPrevFresh' @([bool]$has, [int]$since)).Result }
+T 'видеокарта: снимали две секунды назад — годится' (GPF 1 2000) $true
+T 'видеокарта: первый замер — два снимка с паузой' (GPF 0 -1) $false
+T 'видеокарта: прошлый снимок старше 5 секунд (открыли «Систему» после перерыва) — два снимка с паузой' (GPF 1 6000) $false
+T 'видеокарта: отметки нет — два снимка с паузой' (GPF 1 -1) $false
 
 # переключатели «Показывать…» (общий и два прежних) и строка «Нагрузка в игре» лежат в своих разделах окна настроек
 $lay = $asm.GetType('Kapsula.SettingsWindow').GetField('Layout', $sf).GetValue($null)
@@ -1194,6 +1819,9 @@ T 'настройки: «Делиться с приложениями dev.txt» 
 T 'настройки: «Показывать музыку…» — в «Приватности»' $secOf['Показывать музыку, погоду и события другим приложениям dev.txt'] 'Приватность'
 T 'настройки: «Показывать счётчик непрочитанного» — в «Приватности»' $secOf['Показывать счётчик непрочитанного'] 'Приватность'
 T 'настройки: «Нагрузка в капсуле во время игры» — в «Играх»' $secOf['Нагрузка в капсуле во время игры'] 'Игры'
+T 'настройки: «Предупреждать о дожде» — в «Уведомлениях»' $secOf['Предупреждать о дожде'] 'Уведомления'
+T 'настройки: «Календарь по ссылке» — в «Уведомлениях», рядом с напоминаниями' $secOf['Календарь по ссылке'] 'Уведомления'
+T 'настройки: «Проверка камеры» — в «Телефоне»' $secOf['Проверка камеры'] 'Телефон'
 
 # --- Семья dev.txt (Family.cs, CoreHub.cs): «Не беспокоить», свой значок в трее, быстрые действия, клавиши, уведомления
 # «Не беспокоить»: своё или общее из core.txt; время общего вышло, а выключение ещё не пришло, — уже не тихо
@@ -1439,7 +2067,7 @@ foreach ($c in @(@('1', $true, $false, $false), @('1', $false, $false, $true), @
 
 # строки, которые появляются, только когда на что-то влияют, — и каждая стоит в своём разделе
 $needs = @{}; foreach ($nd in $mgT.GetField('Needs').GetValue($null)) { $needs[$nd[0]] = $nd[1] }
-foreach ($c in @(@('Сдвиг текста песни', 'lyrics'), @('Вернуть остров наверх', 'detached'), @('Ключ Cider', 'ciderRate'), @('Канал Twitch', 'twitchOverlay'), @('Чат Twitch и вне игр', 'twitchOverlay'), @('Нагрузка в капсуле во время игры', 'showInGames'), @('Пауза, когда сняли наушники', 'earbuds'), @('Зверёк в переходах', 'eyes'), @('Зверёк гуляет по окнам', 'eyes'), @('Качество камеры', 'camera'))) {
+foreach ($c in @(@('Сдвиг текста песни', 'lyrics'), @('Вернуть остров наверх', 'detached'), @('Ключ Cider', 'ciderRate'), @('Канал Twitch', 'twitchOverlay'), @('Чат Twitch и вне игр', 'twitchOverlay'), @('Нагрузка в капсуле во время игры', 'showInGames'), @('Пауза, когда сняли наушники', 'earbuds'), @('Зверёк в переходах', 'eyes'), @('Зверёк гуляет по окнам', 'eyes'), @('Качество камеры', 'camera'), @('Проверка камеры', 'camera'))) {
     T "зависимая строка: «$($c[0])» — только при $($c[1])" $needs[$c[0]] $c[1]
 }
 foreach ($k in $needs.Keys) { T "зависимая строка: «$k» стоит в разделе" ($secOf.ContainsKey($k)) $true }
@@ -1537,6 +2165,12 @@ $nm = $chT.GetMethod('NotifyMore')
 T 'уведомление: одно — текст как есть' ($nm.Invoke($null, @('Можно освободить 12 ГБ', 0))) 'Можно освободить 12 ГБ'
 T 'уведомление: за игру пришло три — последнее и сколько ещё' ($nm.Invoke($null, @('Можно освободить 12 ГБ', 2))) 'Можно освободить 12 ГБ · ещё 2 в истории'
 T 'уведомление: без текста — только сколько ещё' ($nm.Invoke($null, @('', 1))) 'ещё 1 в истории'
+# свои напоминания острова при «Не беспокоить»: календарь и задачи — тихо в историю; напоминание и таймер — карточкой без звука
+$rr = $chT.GetMethod('RemindRoute')
+foreach ($c in @(@('calendar', $true, 'history'), @('task', $true, 'history'), @('reminder', $true, 'silent'), @('timer', $true, 'silent'),
+    @('calendar', $false, 'card'), @('task', $false, 'card'), @('reminder', $false, 'card'), @('timer', $false, 'card'))) {
+    T "напоминание острова: $($c[0]), тихо=$($c[1])" ($rr.Invoke($null, @($c[0], [bool]$c[1]))) $c[2]
+}
 T 'семья: карточка — заголовок совпал с приложением, текста нет: одна строка, без пустой' (Card 'metla.txt' 'metla.txt' '') 'metla.txt | '
 
 # settings.set от core.txt: что именно сделает каждый ключ (сводный выбор, своё действие пункта или SetFlag)
@@ -1576,6 +2210,9 @@ foreach ($nd in $mgT.GetField('Needs').GetValue($null)) {
 }
 T 'выход: строка «Выйти из kapsula.txt» — только пока значок у core.txt' $needs['Выйти из kapsula.txt'] 'coreTray'
 T 'выход: без core.txt поиск ведёт к «Выходу» в меню значка' (($mNote.Invoke($null, @('coreTray'))).Contains('«Выход»')) $true
+T 'ошибка: строка «Сообщить об ошибке» — только пока значок у core.txt' $needs['Сообщить об ошибке'] 'coreTrayBug'
+T 'ошибка: строка «Сообщить об ошибке» — в «Общем»' $secOf['Сообщить об ошибке'] 'Общее'
+T 'ошибка: без core.txt поиск ведёт к пункту меню значка' (($mNote.Invoke($null, @('coreTrayBug'))).Contains('«Сообщить об ошибке…»')) $true
 $qw = $iwT.GetMethod('QuitWord')
 foreach ($c in @(@('выход', $true), @('Выйти', $true), @('выйти из kapsula', $true), @('закрыть kapsula.txt', $true), @('выход из капсулы', $true), @('quit', $true), @('exit', $true),
     @('выходные', $false), @('закрыть вкладку', $false), @('выход на работу', $false), @('выйти из дома', $false), @('', $false))) {
@@ -1653,6 +2290,70 @@ T 'Пуск: kapsula.txt не готова — окна нет' ($exBw.Invoke($n
 $pub = $chT.GetMethod('Keys').Invoke($null, @($true))
 T 'core.txt: explorerStart опубликован' ($pub -contains 'explorerStart') $true
 T 'core.txt: explorerBadges опубликован' ($pub -contains 'explorerBadges') $true
+# строка мода «Пуска» в настройках: когда он откликался — в этом запуске точно, в прошлых — по дню (explorerSeen)
+function ExSt($on, $heard, $seen) { (Call 'ExplorerBridge' 'StartStatus' @($on, [datetime]$heard, $seen, [datetime]'2026-12-15 14:40')).Result }
+$exNever = 'Мод пока не откликался. Нажмите Win: если открылся обычный «Пуск», мода нет или он выключен в Windhawk.'
+T 'мод «Пуска»: настройка выключена — строки нет' (ExSt $false '2026-12-15 14:32' '2026-12-15') ''
+T 'мод «Пуска»: откликнулся в этом запуске' (ExSt $true '2026-12-15 14:32' '2026-12-15') 'Мод на связи — откликнулся в 14:32.'
+T 'мод «Пуска»: откликнулся вчера, запуск тот же' (ExSt $true '2026-12-14 23:58' '2026-12-14') 'Мод на связи — откликнулся 14 декабря в 23:58.'
+T 'мод «Пуска»: откликался сегодня в прошлый запуск' (ExSt $true ([datetime]::MinValue) '2026-12-15') 'Мод откликался сегодня. Нажмите Win, чтобы проверить.'
+T 'мод «Пуска»: откликался вчера' (ExSt $true ([datetime]::MinValue) '2026-12-14') 'Мод откликался вчера. Нажмите Win, чтобы проверить.'
+T 'мод «Пуска»: откликался давно' (ExSt $true ([datetime]::MinValue) '2026-11-02') 'Мод откликался 2 ноября. Нажмите Win, чтобы проверить.'
+T 'мод «Пуска»: откликался в прошлом году' (ExSt $true ([datetime]::MinValue) '2025-11-02') 'Мод откликался 2 ноября 2025. Нажмите Win, чтобы проверить.'
+T 'мод «Пуска»: ни разу не откликался' (ExSt $true ([datetime]::MinValue) '') $exNever
+T 'мод «Пуска»: испорченный ключ — как не откликался' (ExSt $true ([datetime]::MinValue) 'вчера') $exNever
+T 'мод «Пуска»: день из будущего — как не откликался' (ExSt $true ([datetime]::MinValue) '2027-01-01') $exNever
+T 'мод «Пуска»: ключ отклика' ($exT.GetField('SeenKey').GetValue($null)) 'explorerSeen'
+foreach ($exF in 'StartModId', 'BadgesModId') {
+    $exId = $exT.GetField($exF).GetValue($null)
+    T "моды: ссылка на исходник $exId" ((Call 'ExplorerBridge' 'ModUrl' @($exId)).Result) "https://github.com/cxxperman/kapsula.txt/blob/main/mods/$exId.wh.cpp"
+    T "моды: исходник $exId лежит в mods" (Test-Path (Join-Path $here "mods\$exId.wh.cpp")) $true
+}
+
+# --- плеер на острове (PlayerGestures.cs): щелчок по обложке выводит окно плеера — какое окно чьё
+function PwScore($src, $proc, $title, $track) { (Call 'PlayerWindow' 'Score' @($src, $proc, $title, $track)).Result }
+T 'обложка: окно Spotify' (PwScore 'Spotify.exe' 'Spotify' 'Spotify Premium' 'Song') 1
+T 'обложка: окно с играющим треком в заголовке — лучше' (PwScore 'Spotify.exe' 'Spotify' 'Song - Artist' 'Song') 2
+T 'обложка: Firefox по хешу своей папки' (PwScore '308046B0AF4A39CB' 'firefox' 'Song – YouTube Music — Mozilla Firefox' 'song') 2
+T 'обложка: процесс по имени внутри системного имени' (PwScore 'sh.cider.genten' 'Cider' 'Cider' 'Song') 1
+T 'обложка: Spotify из магазина' (PwScore 'SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify' 'Spotify' 'Spotify Premium' '') 1
+T 'обложка: чужая программа с тем же словом в заголовке — нет' (PwScore 'Spotify.exe' 'chrome' 'Spotify – Web Player' 'Song') 0
+T 'обложка: плеера нет — нет' (PwScore '' 'chrome' 'Song' 'Song') 0
+T 'обложка: слишком короткое имя процесса — нет' (PwScore 'Chrome' 'ch' 'Song' 'Song') 0
+T 'обложка: Медиаплеер Windows по процессу не узнаётся' (PwScore 'Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic' 'Microsoft.Media.Player' 'Медиаплеер' '') 0
+foreach ($c in @(@('Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic', $true), @('AppleInc.AppleMusicWin_nzyj5cx6fw8ey!App', $true), @('Spotify.exe', $false),
+                 @('308046B0AF4A39CB', $false), @('Chrome', $false), @('a_b!c d', $false), @('a_b!c"', $false), @('a_b!', $false), @('ab!c_d', $false), @('', $false))) {
+    T "обложка: «$($c[0])» — из магазина: $($c[1])" ((Call 'PlayerWindow' 'Packaged' @($c[0])).Result) $c[1]
+}
+# горизонтальный жест над плеером (TrackSwipe): щелчок колёсика вбок — сразу, тачпад — набрав сдвиг; один трек за жест
+$tsT = $asm.GetType('Kapsula.TrackSwipe'); $tsH = $tsT.GetMethod('Horizontal'); $tsV = $tsT.GetMethod('Vertical')
+function TsRun($s, [int[]]$deltas, [int[]]$times) { $r = @(); for ($i = 0; $i -lt $deltas.Length; $i++) { $r += $tsH.Invoke($s, @($deltas[$i], $times[$i])) }; $r -join ',' }
+$ts = [Activator]::CreateInstance($tsT)
+T 'жест: щелчок колёсика вправо — следующий трек' (TsRun $ts @(120) @(1000)) '1'
+$ts = [Activator]::CreateInstance($tsT)
+T 'жест: щелчок колёсика влево — предыдущий' (TsRun $ts @(-120) @(1000)) '-1'
+$ts = [Activator]::CreateInstance($tsT)
+T 'жест: колёсико держат наклонённым — один трек' (TsRun $ts @(120, 120, 120, 120) @(1000, 1060, 1120, 1180)) '1,0,0,0'
+T 'жест: после паузы — снова' (TsRun $ts @(120) @(1500)) '1'
+$ts = [Activator]::CreateInstance($tsT)
+T 'жест: тачпад — когда набралось, один раз и без хвоста' (TsRun $ts @(40, 40, 40, 40, 40, 40, 40, 40, 30, 10) @(2000, 2016, 2032, 2048, 2064, 2080, 2096, 2112, 2300, 2540)) '0,0,0,0,0,1,0,0,0,0'
+T 'жест: инерция стихла — новый жест в обратную сторону' (TsRun $ts @(-130) @(2900)) '-1'
+$ts = [Activator]::CreateInstance($tsT)
+T 'жест: короткий увод вбок — ничего' (TsRun $ts @(30, 30, 30) @(3000, 3016, 3032)) '0,0,0'
+T 'жест: остаток короткого увода не копится после паузы' (TsRun $ts @(40, 40, 40, 40) @(3400, 3416, 3432, 3448)) '0,0,0,0'
+$ts = [Activator]::CreateInstance($tsT)
+[void]$tsV.Invoke($ts, @([int]-200, [int]4000))
+T 'жест: прокрутка громкости с уводом вбок — трек не листается' (TsRun $ts @(40, 40, 40, 40, 40, 40) @(4016, 4032, 4048, 4064, 4080, 4096)) '0,0,0,0,0,0'
+$ts = [Activator]::CreateInstance($tsT)
+T 'жест: ноль — ничего' (TsRun $ts @(0) @(5000)) '0'
+$ts = [Activator]::CreateInstance($tsT)
+T 'жест: на переходе счётчика Windows через край — один жест' (TsRun $ts @(40, 40, 40, 40, 40, 40) @(2147483600, 2147483616, 2147483632, ([int]::MinValue), -2147483632, -2147483616)) '0,0,0,0,0,1'
+# тот же жест с Shift — перемотка на 10 секунд (IslandWindow.SwipeSeekTarget), не дальше начала и конца трека
+function SST($pos, $dur, $dir) { (Call 'IslandWindow' 'SwipeSeekTarget' @([double]$pos, [double]$dur, [int]$dir)).Result }
+T 'жест с Shift: вправо — на 10 секунд вперёд' (SST 65 200 1) 75
+T 'жест с Shift: влево — на 10 секунд назад' (SST 65 200 -1) 55
+T 'жест с Shift: у начала — к началу, а не в минус' (SST 4 200 -1) 0
+T 'жест с Shift: у конца — к концу, не дальше' (SST 195 200 1) 200
 
 # --- запись сцен для README (Scenes.cs): имена сцен и выдуманный звук жидкого края
 $gsT = $asm.GetType('Kapsula.GifScenes')
@@ -1672,15 +2373,891 @@ foreach ($t in 0.0, 0.13, 0.25, 0.5, 1.37, 2.0) {
 }
 T 'запись: выдуманный звук в пределах 0…1' $gsOk $true
 T 'запись: бас громче на ударе, чем между ударами' ($gsBass -gt $gsTop) $true
+# итог записи: сколько кадров повторяют предыдущий (снимок не успел к своим 40 мс)
+$gsSum = $gsT.GetMethod('Summary')
+T 'запись: итог — повторы и доля' ($gsSum.Invoke($null, @([int]140, [int]33))) 'кадров: 140, повторяют предыдущий: 33 (24%)'
+T 'запись: итог без повторов' ($gsSum.Invoke($null, @([int]150, [int]0))) 'кадров: 150, повторяют предыдущий: 0 (0%)'
+T 'запись: итог без кадров — без деления на ноль' ($gsSum.Invoke($null, @([int]0, [int]0))) 'кадров: 0, повторяют предыдущий: 0 (0%)'
 
 # --- матовое стекло и показ острова на снимках: стекло прячет остров от записи, поэтому при «показывать на снимках» оно не включается
-function GW($on, $failed, $lite, $show, $cap) { (Call 'IslandWindow' 'GlassWorks' @([bool]$on, [bool]$failed, [bool]$lite, [bool]$show, [bool]$cap)).Result }
+function GW($on, $failed, $lite, $show, $cap, $tr = 1, $sv = 0) { (Call 'IslandWindow' 'GlassWorks' @([bool]$on, [bool]$failed, [bool]$lite, [bool]$show, [bool]$cap, [bool]$tr, [bool]$sv)).Result }
 T 'стекло: включено — работает' (GW 1 0 0 0 0) $true
 T 'стекло: остров показывается на снимках — не работает' (GW 1 0 0 1 0) $false
 T 'стекло: проверочный режим --capturable — работает' (GW 1 0 0 1 1) $true
 T 'стекло: выключено — не работает' (GW 0 0 0 0 0) $false
 T 'стекло: сломалось — не работает' (GW 1 1 0 0 0) $false
 T 'стекло: игра — не работает' (GW 1 0 1 0 0) $false
+# как панели Windows 11: выключены «Эффекты прозрачности» или включена экономия энергии — панель плотная
+T 'стекло: в Windows выключены эффекты прозрачности — не работает' (GW 1 0 0 0 0 0 0) $false
+T 'стекло: включена экономия энергии — не работает' (GW 1 0 0 0 0 1 1) $false
+T 'стекло: и в проверочном режиме уступает Windows' (GW 1 0 0 1 1 0 0) $false
+function TV($v) { (Call 'IslandWindow' 'TransparencyValue' @(, $v)).Result }
+T 'прозрачность Windows: 0 — выключена' (TV ([int]0)) $false
+T 'прозрачность Windows: 1 — включена' (TV ([int]1)) $true
+T 'прозрачность Windows: значения нет — включена, как в самой Windows' (TV $null) $true
+
+# матовое стекло: фон снимается четыре-пять раз в секунду и только на высоту панели (IslandWindow.GlassDue, GlassShotHeight)
+function GD($at, $now, $need, $have) { (Call 'IslandWindow' 'GlassDue' @([int]$at, [int]$now, [double]$need, [double]$have)).Result }
+function GH($h, $target, $max) { (Call 'IslandWindow' 'GlassShotHeight' @([double]$h, [double]$target, [double]$max)).Result }
+T 'стекло: первый снимок — сразу' (GD 0 1000 100 0) $true
+T 'стекло: через 100 мс — рано' (GD 1001 1101 100 200) $false
+T 'стекло: через 221 мс — пора' (GD 1001 1222 100 200) $true
+T 'стекло: панель вытянулась ниже снятого — снимает, не дожидаясь' (GD 1001 1061 300 200) $true
+T 'стекло: но не чаще раза в 50 мс' (GD 1001 1041 300 200) $false
+T 'стекло: после экрана блокировки — пережидает полторы секунды' (GD 2601 1300 300 0) $false
+T 'стекло: переход TickCount через ноль' (GD ([int]::MaxValue - 50) ([int]::MinValue + 200) 100 200) $true
+T 'стекло: панель открывается — снимается высота, к которой она растёт, с запасом' (GH 34 370 700) 404
+T 'стекло: пружина перелетела — нынешняя высота' (GH 380 370 700) 414
+T 'стекло: не больше окна' (GH 690 690 700) 700
+function GN($h, $target, $max) { (Call 'IslandWindow' 'GlassNeed' @([double]$h, [double]$target, [double]$max)).Result }
+T 'стекло: перелёт пружины и волна края не требуют лишнего снимка' (GD 1001 1061 (GN (370 + 12) 370 700) (GH 34 370 700)) $false
+T 'стекло: перешли на высокую страницу — снимок сразу, пружина ещё внизу' (GD 1001 1061 (GN 372 600 700) (GH 34 370 700)) $true
+T 'стекло: панель сжимается — нужна нынешняя высота с волной' (GN 600 370 700) 618
+T 'стекло: нужная высота — не больше окна' (GN 300 690 700) 700
+# уменьшение снимка: растры переиспользуются и дают то же, что и новые (IslandWindow.GlassShrink)
+$gsM = $iwT.GetMethod('GlassShrink')
+function GlassPic($r, $g, $b) {
+    $bmp = New-Object System.Drawing.Bitmap 920, 690, ([System.Drawing.Imaging.PixelFormat]::Format32bppRgb)
+    $gr = [System.Drawing.Graphics]::FromImage($bmp); $gr.Clear([System.Drawing.Color]::FromArgb($r, $g, $b)); $gr.FillRectangle([System.Drawing.Brushes]::White, 100, 100, 300, 200); $gr.Dispose()
+    return $bmp
+}
+function Shrink($full, $a) { $a[0] = $full.PSObject.BaseObject; return [Convert]::ToBase64String([byte[]]$gsM.Invoke($null, $a)) }
+$gsA = New-Object object[] 3
+$gsFirst = Shrink (GlassPic 40 120 200) $gsA
+$gsSmall = $gsA[2]
+T 'стекло: маленький снимок — 1/46 исходного' "$($gsSmall.Width)x$($gsSmall.Height)" '20x15'
+$gsDark = GlassPic 10 10 30
+$gsReused = Shrink $gsDark $gsA
+T 'стекло: растры того же размера переиспользуются' ([object]::ReferenceEquals($gsA[2], $gsSmall)) $true
+T 'стекло: на переиспользованных растрах — тот же снимок, что на новых' $gsReused (Shrink $gsDark (New-Object object[] 3))
+T 'стекло: другой фон — другой снимок' ($gsReused -ne $gsFirst) $true
+
+# --- журнал ошибок (Services.cs): та же ошибка в течение часа — счётчиком, сбой связи — одной строкой, отчёт — целыми записями
+$stT = $asm.GetType('Kapsula.Store')
+T 'журнал: повтор считается в течение часа' ([int]$stT.GetField('LogRepeatMs').GetValue($null)) 3600000
+function LgEntry($seen, $where, $ex, $now) { (Call 'Store' 'Entry' @($seen, $where, $ex, [int]$now)).Result }
+$lgSeen = New-Object 'System.Collections.Generic.Dictionary[string,int[]]'
+try { [void][int]::Parse('не число') } catch { $lgEx = $_.Exception; while ($lgEx.InnerException) { $lgEx = $lgEx.InnerException } }
+$lgFirst = LgEntry $lgSeen 'место' $lgEx 1000
+T 'журнал: первая запись — с местом' ($lgFirst.StartsWith('[место] System.FormatException: ')) $true
+T 'журнал: первая запись — со стеком' ($lgFirst.Contains("`n")) $true
+T 'журнал: повтор через минуту не пишется' ($null -eq (LgEntry $lgSeen 'место' $lgEx 61000)) $true
+T 'журнал: и через полчаса' ($null -eq (LgEntry $lgSeen 'место' $lgEx 1801000)) $true
+T 'журнал: через час — одной строкой со счётчиком' (LgEntry $lgSeen 'место' $lgEx 3601001) ('[место] System.FormatException: ' + $lgEx.Message + ' · повторов с прошлой записи: 2')
+T 'журнал: снова через час без пропусков — без счётчика' (LgEntry $lgSeen 'место' $lgEx 7201002) ('[место] System.FormatException: ' + $lgEx.Message)
+T 'журнал: в другом месте — своя запись со стеком' ((LgEntry $lgSeen 'другое' $lgEx 7201003).Contains("`n")) $true
+T 'журнал: в другом месте повтор тоже не пишется' ($null -eq (LgEntry $lgSeen 'другое' $lgEx 7202003)) $true
+$lgSeen2 = New-Object 'System.Collections.Generic.Dictionary[string,int[]]'
+[void](LgEntry $lgSeen2 'край' $lgEx ([int]::MaxValue - 500))
+T 'журнал: повтор после перехода TickCount через ноль не пишется' ($null -eq (LgEntry $lgSeen2 'край' $lgEx ([int]::MinValue + 500))) $true
+$lgNet = New-Object System.Net.WebException('Невозможно разрешить удаленное имя: ''api.open-meteo.com''', [System.Net.WebExceptionStatus]::NameResolutionFailure)
+T 'журнал: нет связи — одной строкой' (LgEntry $lgSeen 'погода open-meteo' $lgNet 1000) "[погода open-meteo] нет связи (NameResolutionFailure): Невозможно разрешить удаленное имя: 'api.open-meteo.com'"
+foreach ($c in @(@('NameResolutionFailure', $true), @('ConnectFailure', $true), @('Timeout', $true), @('ConnectionClosed', $true), @('SecureChannelFailure', $false), @('ProtocolError', $false), @('ReceiveFailure', $false), @('TrustFailure', $false))) {
+    $we = New-Object System.Net.WebException('x', [System.Net.WebExceptionStatus]$c[0])
+    T "журнал: $($c[0]) — $(if ($c[1]) { 'одной строкой' } else { 'полностью' })" ((Call 'Store' 'Brief' @($we)).Result) $c[1]
+}
+T 'журнал: испорченный ответ (InvalidDataException) — полностью' ((Call 'Store' 'Brief' @((New-Object System.IO.InvalidDataException 'x'))).Result) $false
+T 'журнал: одна строка из многострочного текста' ((Call 'Store' 'Line' @((New-Object System.Net.WebException("a`r`nb", [System.Net.WebExceptionStatus]::Timeout)))).Result) 'нет связи (Timeout): a b'
+$lgLines = [string[]]@(
+    '   в хвосте записи, начало которой отрезано',
+    'Сб, 12.12.26 09:59:00 [погода MET Norway] нет связи (Timeout): v',
+    '12.12.2026 10:00:00 [погода open-meteo] нет связи (NameResolutionFailure): x',
+    '12.12.2026 10:05:00 [окно] System.NullReferenceException: y',
+    '   в Kapsula.IslandWindow.OnTick()',
+    '--- Конец трассировки стека из предыдущего расположения ---',
+    '2 раза подряд — продолжение текста, не дата',
+    'Timeout 00:00:30 — и это не дата',
+    '',
+    '12/12/2026 10:06:00 AM [сведения] автозапуск: z',
+    '2026-12-12 10:07:00 [наушники] System.Exception: w',
+    '')
+function LgLast($lines, $n) { $a = New-Object object[] 2; $a[0] = [string[]]$lines; $a[1] = [int]$n; return ,($stT.GetMethod('LastEntries').Invoke($null, $a)) }   # массив строк — мимо Call: тот разворачивает массивы
+function LastE($n) { (@(LgLast $lgLines $n)[0] | ForEach-Object { $_.Replace("`r`n", '/') }) -join ' | ' }
+T 'журнал: последние две записи — целиком' (LastE 2) '12/12/2026 10:06:00 AM [сведения] автозапуск: z | 2026-12-12 10:07:00 [наушники] System.Exception: w'
+T 'журнал: запись со стеком — вместе со стеком' (LastE 3) '12.12.2026 10:05:00 [окно] System.NullReferenceException: y/   в Kapsula.IslandWindow.OnTick()/--- Конец трассировки стека из предыдущего расположения ---/2 раза подряд — продолжение текста, не дата/Timeout 00:00:30 — и это не дата | 12/12/2026 10:06:00 AM [сведения] автозапуск: z | 2026-12-12 10:07:00 [наушники] System.Exception: w'
+T 'журнал: обрывок записи в начале отброшен' (LgLast $lgLines 10).Count 5
+T 'журнал: дата с днём недели впереди — тоже начало записи' (@(LgLast $lgLines 10)[0][0]) 'Сб, 12.12.26 09:59:00 [погода MET Norway] нет связи (Timeout): v'
+T 'журнал: пустой журнал — ни одной записи' (LgLast ([string[]]@('')) 5).Count 0
+
+# --- настройки (Services.cs): запись через временный файл с прежней копией .bak; пустой, испорченный или пропавший файл —
+# читается копия. Здесь только чистые функции с путём: сам Store в этом процессе смотрит на настоящую папку настроек
+$stTmp = Join-Path ([IO.Path]::GetTempPath()) ('kapsula-store-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force $stTmp | Out-Null
+$sf = Join-Path $stTmp 'settings.txt'
+function StWrite($path, $text) { $a = New-Object object[] 2; $a[0] = [string]$path; $a[1] = [byte[]][Text.Encoding]::UTF8.GetBytes([string]$text); [void]$stT.GetMethod('WriteSafe').Invoke($null, $a) }
+function StRead($path) { return ,($stT.GetMethod('Read').Invoke($null, @([string]$path))) }   # словарь — без разворачивания в пары
+$stD = New-Object 'System.Collections.Generic.Dictionary[string,string]'
+$stD['city'] = 'Москва=центр'; $stD['note'] = "раз`r`nдва"
+$stA = New-Object object[] 1; $stA[0] = $stD.PSObject.BaseObject   # словарь — мимо Call: тот развернул бы его в пары
+StWrite $sf ($stT.GetMethod('Format').Invoke($null, $stA))
+$stR = StRead $sf
+T 'настройки: «=» в значении сохраняется' $stR['city'] 'Москва=центр'
+T 'настройки: перевод строки в значении — пробелом' $stR['note'] 'раз  два'
+T 'настройки: первая запись — без копии' (Test-Path "$sf.bak") $false
+StWrite $sf "city=Казань`r`n"
+T 'настройки: вторая запись подменяет файл' (StRead $sf)['city'] 'Казань'
+T 'настройки: прежний файл — копией .bak' (StRead "$sf.bak")['city'] 'Москва=центр'
+T 'настройки: временного файла не осталось' (Test-Path "$sf.tmp") $false
+[IO.File]::WriteAllText($sf, '')
+T 'настройки: пустой файл — читается копия' (StRead $sf)['city'] 'Москва=центр'
+[IO.File]::WriteAllBytes($sf, (New-Object byte[] 64))
+T 'настройки: файл из нулей (отключили питание) — читается копия' (StRead $sf)['city'] 'Москва=центр'
+Remove-Item $sf
+T 'настройки: файл удалили нарочно (сброс) — копия не возвращается' (StRead $sf).Count 0
+[IO.File]::WriteAllText("$sf.tmp", "city=Сочи`r`n")
+T 'настройки: файл пропал посреди подмены (рядом .tmp) — читается копия' (StRead $sf)['city'] 'Москва=центр'
+Remove-Item "$sf.bak"
+T 'настройки: ни файла, ни копии — пусто' (StRead $sf).Count 0
+Remove-Item "$sf.tmp"
+# Подменить не вышло, и запись поверх тоже (файл только для чтения — как занятый антивирусом): временный файл убирается,
+# иначе рядом с .bak он выглядел бы оборванной подменой, и удалённый потом нарочно файл вернулся бы из копии
+StWrite $sf "city=Омск`r`n"; StWrite $sf "city=Тверь`r`n"
+Set-ItemProperty $sf -Name IsReadOnly -Value $true
+$stFailed = $false
+try { StWrite $sf "city=Пермь`r`n" } catch { $stFailed = $true }
+Set-ItemProperty $sf -Name IsReadOnly -Value $false
+T 'настройки: файл не записать — ошибка, а не молчание' $stFailed $true
+T 'настройки: файл не записать — в нём прежнее' (StRead $sf)['city'] 'Тверь'
+T 'настройки: файл не записать — временный файл убран' (Test-Path "$sf.tmp") $false
+Remove-Item $sf
+T 'настройки: после неудачной записи сброс удалением файла работает' (StRead $sf).Count 0
+Remove-Item "$sf.bak"
+# Ноль в значении (текст, вставленный в задачу) вырезается при записи: файл с нулём Usable считает испорченным, и после
+# двух записей ноль был бы и в файле, и в копии — настройки сбросились бы целиком
+$stD0 = New-Object 'System.Collections.Generic.Dictionary[string,string]'
+$stD0["task`0"] = "раз`0два"
+$stA0 = New-Object object[] 1; $stA0[0] = $stD0.PSObject.BaseObject
+$st0 = [string]$stT.GetMethod('Format').Invoke($null, $stA0)
+T 'настройки: ноль в значении и ключе не попадает в текст файла' ($st0.IndexOf([char]0) -ge 0) $false
+StWrite $sf $st0; StWrite $sf $st0
+T 'настройки: значение с нулём читается — без нуля' (StRead $sf)['task'] 'раздва'
+T 'настройки: копия .bak после записи с нулём тоже читается' (StRead "$sf.bak")['task'] 'раздва'
+# Файл держит другая программа: открыт на запись с общим чтением (резервное копирование) — читается он сам, а не копия;
+# занят совсем — три попытки (~200 мс), потом копия
+StWrite $sf "city=Тула`r`n"
+$stHold = New-Object IO.FileStream $sf, 'Open', 'ReadWrite', 'Read'
+T 'настройки: файл открыт другой программой на запись — читается он, а не копия' (StRead $sf)['city'] 'Тула'
+$stHold.Dispose()
+$stHold = New-Object IO.FileStream $sf, 'Open', 'Read', 'None'
+$stSw = [Diagnostics.Stopwatch]::StartNew(); $stBusy = (StRead $sf)['task']; $stSw.Stop()
+$stHold.Dispose()
+T 'настройки: файл занят совсем — после повторов читается копия' $stBusy 'раздва'
+T 'настройки: файл занят совсем — перед копией повторы' ($stSw.ElapsedMilliseconds -ge 150) $true
+Remove-Item $sf; Remove-Item "$sf.bak"
+
+# Первый запуск — пустая папка; файл настроек удалили нарочно (сброс) — тоже первый запуск, хоть копия .bak и осталась;
+# подмену оборвали (рядом .tmp) — нет. Разные потоки пишут настройки одновременно (окно, погода, сервер Claude Code): ни
+# один ключ не теряется, файл читается; то же значение файл не переписывает. Файл цел, а рядом забытый .tmp (запасная
+# запись, временный не дали убрать) — Load его убирает. В отдельном процессе со своей папкой (KAPSULA_TEST_STORE)
+$stRace = Join-Path $stTmp 'race'
+$stChild = @'
+$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
+$st = [Reflection.Assembly]::LoadFile('%EXE%').GetType('Kapsula.Store')
+Add-Type -TypeDefinition @"
+using System; using System.Reflection; using System.Threading;
+public static class StoreRace {
+    public static int Run(MethodInfo set, int threads, int each) {
+        int errors = 0;
+        var list = new Thread[threads];
+        for (int t = 0; t < threads; t++) {
+            int k = t;
+            list[t] = new Thread(delegate() {
+                for (int i = 0; i < each; i++)
+                    try { set.Invoke(null, new object[] { "k" + k + "_" + i, "v=" + k + "_" + i }); }
+                    catch { Interlocked.Increment(ref errors); }
+            });
+            list[t].Start();
+        }
+        foreach (var th in list) th.Join();
+        return errors;
+    }
+}
+"@
+$fr = $st.GetField('Fresh')
+function Reload { $fr.SetValue($null, $false); [void]$st.GetMethod('Load').Invoke($null, @()); return $fr.GetValue($null) }
+'fresh=' + (Reload)
+$set = $st.GetMethod('Set')
+$f = $st.GetProperty('SettingsPath').GetValue($null)
+[void]$set.Invoke($null, @('a', '1')); [void]$set.Invoke($null, @('a', '2'))
+'kept=' + (Reload)
+Remove-Item $f
+'reset=' + (Reload)
+[IO.File]::WriteAllText("$f.tmp", 'a=3')
+'cut=' + (Reload)
+Remove-Item "$f.tmp"
+'errors=' + [StoreRace]::Run($set, 8, 50)
+[void]$set.Invoke($null, @('same', '1'))
+Remove-Item $f
+[void]$set.Invoke($null, @('same', '1'))
+'same=' + (Test-Path $f)
+[void]$set.Invoke($null, @('same', '2'))
+'changed=' + (Test-Path $f)
+[IO.File]::WriteAllText("$f.tmp", 'a=9')
+$stale = Reload
+'stale=' + $stale + '/' + (Test-Path "$f.tmp")
+'@
+$stChild = $stChild.Replace('%EXE%', $asm.Location.Replace("'", "''"))
+$stPsi = New-Object System.Diagnostics.ProcessStartInfo ("$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"), ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ' + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($stChild)))
+$stPsi.UseShellExecute = $false; $stPsi.CreateNoWindow = $true; $stPsi.RedirectStandardOutput = $true; $stPsi.RedirectStandardError = $true
+$stPsi.EnvironmentVariables['KAPSULA_TEST_STORE'] = $stRace
+$stProc = [Diagnostics.Process]::Start($stPsi)
+$stErrTask = $stProc.StandardError.ReadToEndAsync()
+$stOut = $stProc.StandardOutput.ReadToEnd()
+if (-not $stProc.WaitForExit(120000)) { try { $stProc.Kill() } catch { } }
+$stOut = ($stOut -split "`r?`n") | Where-Object { $_ -match '^\w+=' }
+T 'настройки: проверка в отдельном процессе прошла (первый запуск, сброс удалением файла, оборванная подмена, гонка потоков, то же значение, забытый .tmp рядом с целым файлом убирается)' ($stOut -join ' ') 'fresh=True kept=False reset=True cut=False errors=0 same=False changed=True stale=False/False'
+if (($stOut -join ' ') -ne 'fresh=True kept=False reset=True cut=False errors=0 same=False changed=True stale=False/False') { "      ошибки процесса: $($stErrTask.Result)" }
+$stR = StRead (Join-Path $stRace 'settings.txt')
+$stMiss = 0
+for ($sti = 0; $sti -lt 8; $sti++) { for ($stj = 0; $stj -lt 50; $stj++) { if (-not $stR.ContainsKey("k$($sti)_$stj") -or $stR["k$($sti)_$stj"] -ne "v=$($sti)_$stj") { $stMiss++ } } }
+T 'настройки: 8 потоков по 50 записей — ни один ключ не потерян' $stMiss 0
+T 'настройки: после гонки временного файла не осталось' (Test-Path (Join-Path $stRace 'settings.txt.tmp')) $false
+Remove-Item $stTmp -Recurse -Force -ErrorAction SilentlyContinue
+
+# --- телефон: сервер пульта или камеры не запустился — вместо QR-кода причина и что делать (Phone.StartError)
+function PSE($step, $port, $ex) { (Call 'Phone' 'StartError' @($step, [int]$port, $ex)).Result }
+T 'телефон: порт занят' (PSE 'порт' 42075 (New-Object System.Net.Sockets.SocketException 10048)) 'Порт 42075 занят другой программой. Закройте её или перезагрузите компьютер и попробуйте ещё раз.'
+T 'телефон: Windows не дала открыть порт' ((PSE 'порт' 42074 (New-Object System.Net.Sockets.SocketException 10013)).StartsWith('Windows не дала открыть порт 42074: ')) $true
+T 'камера: нет доступа к памяти кадров — что закрыть' (PSE 'общая память' 42074 (New-Object UnauthorizedAccessException)) 'Память кадров камеры занята — закройте Discord, Zoom, OBS и попробуйте ещё раз.'
+T 'камера: память кадров не открылась по другой причине' ((PSE 'общая память' 42074 (New-Object System.IO.IOException)).StartsWith('Не удалось открыть память кадров камеры.')) $true
+T 'камера: сертификат не создался' ((PSE 'сертификат' 42074 (New-Object System.Security.Cryptography.CryptographicException)).StartsWith('Не удалось создать сертификат')) $true
+T 'телефон: причина неизвестна' (PSE 'сервер' 42075 $null) 'Не удалось запустить сервер для телефона. Попробуйте ещё раз.'
+
+# --- телефон: пульт сам выключается через 20 минут без запросов, порт камеры — через 10 минут без телефона (Phone.Idle)
+$phT = $asm.GetType('Kapsula.Phone'); $pcT0 = $asm.GetType('Kapsula.PhoneCam')
+$phIdle = [int]$phT.GetField('IdleMs').GetValue($null); $pcIdle = [int]$pcT0.GetField('IdleMs').GetValue($null)
+T 'пульт: выключается через 20 минут' $phIdle 1200000
+T 'камера: порт закрывается через 10 минут' $pcIdle 600000
+function PIdle($last, $now, $busy, $limit) { (Call 'Phone' 'Idle' @([int]$last, [int]$now, [int]$busy, [int]$limit)).Result }
+T 'простой: минуты не хватает — работает' (PIdle 1000 (1000 + $phIdle - 60000) 0 $phIdle) $false
+T 'простой: ровно 20 минут — выключаем' (PIdle 1000 (1000 + $phIdle) 0 $phIdle) $true
+T 'простой: телефон подключён — порт камеры не закрываем, сколько бы ни прошло' (PIdle 0 ([int]::MaxValue) 1 $pcIdle) $false
+T 'простой: через переполнение счётчика (49 дней) — прошло 11 минут' (PIdle ([int]::MaxValue - 60000) ([int]::MinValue + 600000) 0 $pcIdle) $true
+T 'простой: через переполнение счётчика — прошло 5 минут' (PIdle ([int]::MaxValue - 60000) ([int]::MinValue + 240000) 0 $pcIdle) $false
+
+# --- телефон: у камеры свой ключ ссылки, не тот, что у пульта (PhoneCam.KeyName); ключ — 24 случайных знака (Phone.SecretOr)
+T 'ключи: пульт — прежний ключ настроек' ($phT.GetField('KeyName').GetValue($null)) 'phoneToken'
+T 'ключи: камера — свой ключ настроек' ($pcT0.GetField('KeyName').GetValue($null)) 'camToken'
+$k1 = (Call 'Phone' 'SecretOr' @($null)).Result; $k2 = (Call 'Phone' 'SecretOr' @('')).Result
+T 'ключи: новый ключ — 24 шестнадцатеричных знака' ($k1 -cmatch '^[0-9a-f]{24}$') $true
+T 'ключи: два новых ключа не совпадают' ($k1 -ne $k2) $true
+T 'ключи: сохранённый ключ остаётся' ((Call 'Phone' 'SecretOr' @('0123456789abcdef')).Result) '0123456789abcdef'
+T 'ключи: испорченный (короткий) ключ заменяется' ((Call 'Phone' 'SecretOr' @('abc')).Result -cmatch '^[0-9a-f]{24}$') $true
+
+# --- телефон: пульт и камера пускают только домашнюю сеть и сам компьютер (Phone.FromLan — одна проверка на оба сервера)
+function PhLan($ip) { $ep = $null; if ($ip) { $ep = New-Object System.Net.IPEndPoint ([System.Net.IPAddress]::Parse($ip)), 42075 }; (Call 'Phone' 'FromLan' @($ep)).Result }
+foreach ($c in @(@('127.0.0.1', $true), @('127.200.3.4', $true), @('10.0.0.5', $true), @('10.255.255.254', $true), @('192.168.1.20', $true), @('192.169.1.20', $false), @('191.168.1.20', $false),
+    @('172.15.255.255', $false), @('172.16.0.1', $true), @('172.31.255.254', $true), @('172.32.0.1', $false), @('8.8.8.8', $false), @('100.64.0.1', $false), @('0.0.0.0', $false),
+    @('::ffff:192.168.1.5', $true), @('::ffff:172.31.0.9', $true), @('::ffff:172.32.0.9', $false), @('::ffff:8.8.8.8', $false))) {
+    T "телефон: подключение с $($c[0]) — $(if ($c[1]) { 'пускаем' } else { 'нет' })" (PhLan $c[0]) $c[1]
+}
+T 'телефон: адреса подключения нет — не пускаем' (PhLan $null) $false
+$pcCode = Get-Content (Join-Path $here 'src\PhoneCam.cs') -Raw -Encoding UTF8
+T 'телефон: камера проверяет подключение той же Phone.FromLan' ($pcCode.Contains('Phone.FromLan(c.Client.RemoteEndPoint)')) $true
+
+# --- телефон: в сети, которую Windows считает общественной, пульт без вашего разрешения не включается (Phone.NetBlockText, Phone.NetCategory)
+T 'сеть: общественная — пульт не включается' ((Call 'Phone' 'NetBlockText' @([int]0, 'Кафе')).Result) 'Windows считает сеть «Кафе» общественной — в такой сети пульт не включается. Если это ваша домашняя сеть, сделайте её частной: «Параметры» → «Сеть и Интернет» → свойства сети → «Частная сеть».'
+T 'сеть: общественная без имени' ((Call 'Phone' 'NetBlockText' @([int]0, $null)).Result.StartsWith('Windows считает сеть общественной — ')) $true
+foreach ($c in @(@(1, 'частная'), @(2, 'сеть домена'), @(-1, 'тип не узнали'))) {
+    T "сеть: $($c[1]) — пульт работает" ($null -eq (Call 'Phone' 'NetBlockText' @([int]$c[0], 'Дом')).Result) $true
+}
+# Пульт слушает все адаптеры: общественная сеть хоть на одном (дом по кабелю + Wi-Fi гостиницы) — пульт не включается (Phone.Stricter)
+function PStr($have, $next) { (Call 'Phone' 'Stricter' @([int]$have, [int]$next)).Result }
+T 'сеть: первый адаптер — его тип' (PStr -1 1) 1
+T 'сеть: частная, потом общественная — общественная' (PStr 1 0) 0
+T 'сеть: общественная, потом частная — всё равно общественная' (PStr 0 1) 0
+T 'сеть: частная и домена — остаётся первая' (PStr 1 2) 1
+T 'сеть: домена и частная — остаётся первая' (PStr 2 1) 2
+T 'сеть: общественная с самого начала' (PStr -1 0) 0
+# список — мимо Call: там if-выражение раскладывает коллекцию на элементы
+function PNetCats($list) { $na = New-Object object[] 2; $na[0] = $list.PSObject.BaseObject; $phT.GetMethod('NetCategories').Invoke($null, $na) }
+$nl = New-Object 'System.Collections.Generic.List[string]'
+T 'сеть: без адаптеров — тип не узнали' (PNetCats $nl) -1
+$nl.Add('не адаптер')
+T 'сеть: ни одного настоящего адаптера — тип не узнали' (PNetCats $nl) -1
+$nl.Add('{00000000-0000-0000-0000-000000000001}')
+T 'сеть: ни одного адаптера в списке сетей Windows — тип не узнали' (PNetCats $nl) -1
+T 'сеть: не адаптер — тип не узнали' ((Call 'Phone' 'NetCategory' @('не адаптер', $null)).Result) -1
+T 'сеть: адаптера нет в списке сетей Windows — тип не узнали' ((Call 'Phone' 'NetCategory' @('{00000000-0000-0000-0000-000000000001}', $null)).Result) -1
+# Настоящий адаптер этого компьютера: тип сети из списка сетей Windows совпадает с тем, что показывает Get-NetConnectionProfile
+$lanR = Call 'Phone' 'LanAddress' @($null)
+if ($lanR.Result) {
+    $catR = Call 'Phone' 'NetCategory' @([string]$lanR.Args[0], $null)
+    T 'сеть: тип сети этого компьютера узнали' (@(0, 1, 2) -contains $catR.Result) $true
+    try {
+        $nic = [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | Where-Object { $_.Id -eq $lanR.Args[0] } | Select-Object -First 1
+        $prof = Get-NetConnectionProfile -InterfaceIndex $nic.GetIPProperties().GetIPv4Properties().Index -ErrorAction Stop | Select-Object -First 1
+        $want = @{ 'Public' = 0; 'Private' = 1; 'DomainAuthenticated' = 2 }["$($prof.NetworkCategory)"]
+        T 'сеть: тип совпадает с параметрами Windows' $catR.Result $want
+    } catch { }
+    # все адаптеры с адресом домашней сети: среди них — адаптер адреса из QR-кода, а общий тип — самый строгий из их типов
+    $allA = $phT.GetMethod('LanAdapters').Invoke($null, @())
+    T 'сеть: адаптер адреса из QR-кода — среди проверяемых' ($allA -contains [string]$lanR.Args[0]) $true
+    $fold = -1
+    foreach ($ad in $allA) { $fold = PStr $fold ((Call 'Phone' 'NetCategory' @($ad, $null)).Result) }
+    T 'сеть: общий тип всех адаптеров — самый строгий' (PNetCats $allA) $fold
+    # разрешённые сети (Phone.NetScan): общественные, которые вы не разрешали, названы своими GUID; разрешили их — пульт
+    # их больше не считает общественными
+    $sa = New-Object object[] 4; $sa[0] = $allA.PSObject.BaseObject; $sa[1] = ''
+    $scan = $phT.GetMethod('NetScan').Invoke($null, $sa)
+    T 'разрешённые сети: без разрешений — тот же тип, что и без списка' $scan $fold
+    if ($scan -eq 0 -and $sa[3]) {
+        $openIds = Call 'Phone' 'NetIds' @([string]$sa[3])
+        T 'разрешённые сети: общественные названы GUID' (@($openIds.Result).Count -gt 0 -and ($openIds.Result -join ',') -eq $sa[3]) $true
+        $sb = New-Object object[] 4; $sb[0] = $allA.PSObject.BaseObject; $sb[1] = [string]$sa[3]
+        T 'разрешённые сети: разрешили все — уже не общественная' ($phT.GetMethod('NetScan').Invoke($null, $sb) -ne 0) $true
+        T 'разрешённые сети: разрешили все — спрашивать не о чем' ($null -eq $sb[3]) $true
+    } elseif ($scan -ne 0) {
+        T 'разрешённые сети: сеть не общественная — спрашивать не о чем' ($null -eq $sa[3]) $true
+    }
+}
+
+# --- телефон: общественную сеть вы разрешаете один раз, её GUID запоминается в настройках (Phone.NetsKey, NetIds, NetAllowed, NetAllow)
+T 'разрешённые сети: новый ключ настроек' ($phT.GetField('NetsKey').GetValue($null)) 'phoneNets'
+$gA = '6b29fc40-ca47-1067-b31d-00dd010662da'; $gB = '0f8fad5b-d9cb-469f-a165-70867728950e'; $gC = '7c9e6679-7425-40de-944b-e07fc1f90ae7'
+function PIds($s) { (Call 'Phone' 'NetIds' @($s)).Result -join ',' }
+T 'разрешённые сети: пусто' (PIds '') ''
+T 'разрешённые сети: нет значения' (PIds $null) ''
+T 'разрешённые сети: GUID в скобках и прописными — в одном виде' (PIds '{6B29FC40-CA47-1067-B31D-00DD010662DA}') $gA
+T 'разрешённые сети: запятая и «|»' (PIds "$gA,$gB|$gC") "$gA,$gB,$gC"
+T 'разрешённые сети: без повторов' (PIds "$gA, $gA,{6B29FC40-CA47-1067-B31D-00DD010662DA}") $gA
+T 'разрешённые сети: мусор и пустой GUID отбрасываются' (PIds "дом,,$gB,00000000-0000-0000-0000-000000000000,12345") $gB
+function PAllowed($list, $id) { (Call 'Phone' 'NetAllowed' @($list, $id)).Result }
+T 'разрешённые сети: сеть в списке' (PAllowed "$gB,$gA" $gA) $true
+T 'разрешённые сети: та же сеть в другом виде' (PAllowed $gA '{6B29FC40-CA47-1067-B31D-00DD010662DA}') $true
+T 'разрешённые сети: другой сети нет в списке' (PAllowed $gA $gB) $false
+T 'разрешённые сети: пустой список — ничего не разрешено' (PAllowed '' $gA) $false
+T 'разрешённые сети: испорченный id — не разрешён' (PAllowed $gA 'дом') $false
+T 'разрешённые сети: несколько id за раз — не одна сеть' (PAllowed "$gA,$gB" "$gA,$gB") $false
+function PAllow($list, $ids) { (Call 'Phone' 'NetAllow' @($list, $ids)).Result }
+T 'разрешённые сети: первая сеть' (PAllow '' $gA) $gA
+T 'разрешённые сети: та же сеть второй раз — без повтора' (PAllow $gA $gA.ToUpperInvariant()) $gA
+T 'разрешённые сети: новая — в конец' (PAllow $gA $gB) "$gA,$gB"
+T 'разрешённые сети: несколько новых за раз' (PAllow $gA "$gB,$gC") "$gA,$gB,$gC"
+T 'разрешённые сети: испорченное в настройках не сохраняется' (PAllow "мусор|$gA" $gB) "$gA,$gB"
+T 'разрешённые сети: нечего добавить — список прежний' (PAllow "$gA,$gB" $null) "$gA,$gB"
+# вопрос перед включением пульта в общественной сети (Phone.NetAskText)
+T 'разрешённые сети: вопрос с именем сети' ((Call 'Phone' 'NetAskText' @('Кафе')).Result) "Windows считает сеть «Кафе» общественной — в ней к пульту могут подключиться и чужие устройства рядом, а защищает его только секретная ссылка из QR-кода. Включить пульт в этой сети?`n`nОтветите «Да» — kapsula.txt запомнит эту сеть и больше не спросит. Если это ваша домашняя сеть, её можно сделать частной: «Параметры» → «Сеть и Интернет» → свойства сети → «Частная сеть»."
+$askNo = (Call 'Phone' 'NetAskText' @($null)).Result
+T 'разрешённые сети: вопрос без имени сети' ($askNo.StartsWith('Windows считает эту сеть общественной — ') -and $askNo.Contains('Включить пульт в ней?')) $true
+
+# --- камера телефона: у отказа в окне Windows, сбоя установщика и ожидания дольше минуты — разные тексты (PhoneCam.SetupText)
+$pcT = $asm.GetType('Kapsula.PhoneCam')
+function PCode($name) { [int]$pcT.GetField($name).GetValue($null) }
+function PST($install, $code) { (Call 'PhoneCam' 'SetupText' @([bool]$install, [int]$code)).Result }
+$pcAll = @('SetupOk', 'SetupDenied', 'SetupFailed', 'SetupTimeout', 'SetupNoStart', 'SetupRunning') | ForEach-Object { PST $true (PCode $_) }
+T 'камера: у каждого исхода установки свой текст' @($pcAll | Select-Object -Unique).Count 6
+T 'камера: установщик не запустился — без ссылки на его журнал' ((PST $true (PCode 'SetupNoStart')).Contains('kapsula-camsetup.log')) $false
+T 'камера: установщик не запустился' (PST $true (PCode 'SetupNoStart')) 'Не удалось запустить установку — попробуйте ещё раз.'
+T 'камера: удаление не запустилось' (PST $false (PCode 'SetupNoStart')) 'Не удалось запустить удаление — попробуйте ещё раз.'
+T 'камера: прежняя установка ещё идёт' (PST $true (PCode 'SetupRunning')) 'Камера ещё ставится или удаляется — подождите и попробуйте снова.'
+T 'камера: журнал установщика — в папке камеры в Program Files, куда без прав администратора не пишут' ($pcT.GetProperty('SetupLogPath').GetValue($null)) ([IO.Path]::Combine([Environment]::GetFolderPath('ProgramFiles'), 'Kapsula Camera', 'kapsula-camsetup.log'))
+T 'камера: журнал установщика — не во временной папке' (([string]$pcT.GetProperty('SetupLogPath').GetValue($null)).StartsWith([IO.Path]::GetTempPath(), [StringComparison]::OrdinalIgnoreCase)) $false
+T 'камера: установлена' ((PST $true (PCode 'SetupOk')).StartsWith('Готово.')) $true
+T 'камера: отказались в окне Windows' (PST $true (PCode 'SetupDenied')) 'Вы отменили запрос Windows. Нажмите ещё раз и в окне Windows выберите «Да».'
+T 'камера: сбой установщика — где подробности' ((PST $true (PCode 'SetupFailed')).Contains('kapsula-camsetup.log')) $true
+T 'камера: сбой установщика — коротко' (PST $true (PCode 'SetupFailed')) ('Драйвер не установился — закройте программы с камерой и попробуйте ещё раз. Подробности — в ' + $pcT.GetProperty('SetupLogPath').GetValue($null) + '.')
+T 'камера: не дождались' (PST $true (PCode 'SetupTimeout')) 'Установка идёт дольше минуты — если Windows открыла своё окно, ответьте в нём. Эта строка обновится, когда всё закончится.'
+T 'камера: не дождались — не зовёт повторять, пока установка ещё идёт' ((PST $true (PCode 'SetupTimeout')).Contains('попробуйте ещё раз')) $false
+T 'камера: удалена' (PST $false (PCode 'SetupOk')) 'Камера удалена.'
+T 'камера: удаление не дождались' (PST $false (PCode 'SetupTimeout')) 'Удаление идёт дольше минуты — если Windows открыла своё окно, ответьте в нём. Эта строка обновится, когда всё закончится.'
+# установщик не получает путь журнала со стороны: RunSetup — только «ставить или удалять»
+T 'камера: установщик не принимает путь журнала' (@($pcT.GetMethod('RunSetup').GetParameters()).Count) 1
+T 'камера: прежнего «Windows не дала прав» нет' (($pcAll -join ' ').Contains('не дала прав')) $false
+
+# --- наушники: «устройство не готово» и «не подключено» — обычное состояние Bluetooth, в журнал не пишется
+foreach ($c in @(@('800710DF', $true), @('8007048F', $true), @('80004005', $false), @('80070005', $false))) {
+    T "наушники: код 0x$($c[0]) — обычное состояние" ((Call 'Earbuds' 'Expected' @([Convert]::ToInt32($c[0], 16))).Result) $c[1]
+}
+# --- окна и мониторы
+# игра на весь экран — общее правило семьи (Family.cs, копия из kit.txt): ровно на весь монитор, без заголовка и рамки, не развёрнутое
+$fsIs = $asm.GetType('DevTxt.FullScreen').GetMethod('Is')
+function FsIs($l, $t, $r, $b, $ml, $mt, $mr, $mb, $cap, $max, $thick) { $fsIs.Invoke($null, @([int]$l, [int]$t, [int]$r, [int]$b, [int]$ml, [int]$mt, [int]$mr, [int]$mb, [bool]$cap, [bool]$max, [bool]$thick)) }
+T 'весь экран: окно без рамки ровно на монитор — игра' (FsIs 0 0 1920 1080 0 0 1920 1080 0 0 0) $true
+T 'весь экран: то же на втором мониторе — игра' (FsIs 1920 0 4480 1440 1920 0 4480 1440 0 0 0) $true
+T 'весь экран: развёрнутое окно без заголовка (Steam, Discord) — не игра' (FsIs 0 0 1920 1080 0 0 1920 1080 0 1 0) $false
+T 'весь экран: развёрнутое с краями за монитором — не игра' (FsIs -8 -8 1928 1088 0 0 1920 1080 0 0 0) $false
+T 'весь экран: окно с заголовком — не игра' (FsIs 0 0 1920 1080 0 0 1920 1080 1 0 0) $false
+T 'весь экран: окно с рамкой — не игра' (FsIs 0 0 1920 1080 0 0 1920 1080 0 0 1) $false
+T 'весь экран: окно меньше монитора — не игра' (FsIs 0 0 1280 720 0 0 1920 1080 0 0 0) $false
+
+# щелчки сквозь тень острова: над формой (плюс 2 точки) окно ловит мышь, мимо — пропускает
+function PM($passing, $over, $held) { (Call 'IslandWindow' 'PassMouse' @([bool]$passing, [bool]$over, [bool]$held)).Result }
+T 'тень: курсор над островом — окно ловит мышь' (PM 0 1 0) $false
+T 'тень: курсор вернулся на остров — снова ловит' (PM 1 1 0) $false
+T 'тень: файл тащат из Проводника на остров — ловит, хоть кнопка и зажата' (PM 1 1 1) $false
+T 'тень: курсор ушёл с острова — пропускает' (PM 0 0 0) $true
+T 'тень: ушёл с зажатой кнопкой (тянут ползунок) — ловит, пока не отпустят' (PM 0 0 1) $false
+T 'тень: щелчок мимо острова — пропускает' (PM 1 0 1) $true
+T 'тень: и дальше мимо — пропускает' (PM 1 0 0) $true
+$pill = New-Object System.Windows.Media.RectangleGeometry((New-Object System.Windows.Rect(0, 0, 100, 34)), 8, 8)
+function OS($x, $y) { (Call 'IslandWindow' 'OverShape' @($pill, (New-Object System.Windows.Point($x, $y)))).Result }
+T 'тень: над капсулой' (OS 50 17) $true
+T 'тень: в полутора точках под краем — ещё остров' (OS 50 35.5) $true
+T 'тень: в трёх точках под краем — уже тень' (OS 50 37) $false
+T 'тень: в тени снизу' (OS 50 45) $false
+T 'тень: в полутора точках сбоку — ещё остров' (OS -1.5 17) $true
+T 'тень: в тени сбоку' (OS -9 17) $false
+T 'тень: у скругления, в полуточке от дуги — ещё остров' (OS 2 2) $true
+T 'тень: за скруглением — тень' (OS -1.5 -1.5) $false
+T 'тень: формы ещё нет — мимо' ((Call 'IslandWindow' 'OverShape' @($null, (New-Object System.Windows.Point(50, 17)))).Result) $false
+
+# смена экранов: разрешение, мониторы, рабочая область — остров встаёт на место заново
+function SM($msg, $w) { (Call 'IslandWindow' 'ScreensMessage' @([int]$msg, [IntPtr]$w)).Result }
+T 'экраны: сменилось разрешение (WM_DISPLAYCHANGE)' (SM 0x7E 0) $true
+T 'экраны: сдвинулась рабочая область (WM_SETTINGCHANGE, SPI_SETWORKAREA)' (SM 0x1A 0x2F) $true
+T 'экраны: другая настройка Windows — не в счёт' (SM 0x1A 0) $false
+T 'экраны: буфер обмена — не в счёт' (SM 0x31D 0x2F) $false
+
+# тема Windows: светлую или тёмную переключили — остров перекрашивается сразу, не дожидаясь опроса
+function TM($msg, $area) { (Call 'IslandWindow' 'ThemeMessage' @([int]$msg, $area)).Result }
+T 'тема: Windows переключила светлую или тёмную тему' (TM 0x1A 'ImmersiveColorSet') $true
+T 'тема: другая настройка Windows — не в счёт' (TM 0x1A 'Environment') $false
+T 'тема: настройка без строки — не в счёт' (TM 0x1A $null) $false
+T 'тема: та же строка в другом сообщении — не в счёт' (TM 0x7E 'ImmersiveColorSet') $false
+
+# Alt+F4 (WM_SYSCOMMAND с SC_CLOSE) закрывает только открытое на острове; WM_CLOSE снаружи (taskkill, «Снять задачу») — выход
+function UC($msg, $w) { (Call 'IslandWindow' 'UserCloseMessage' @([int]$msg, [IntPtr]$w)).Result }
+T 'закрыть: Alt+F4 — закрыть открытое' (UC 0x112 0xF060) $true
+T 'закрыть: служебные младшие биты не мешают' (UC 0x112 0xF063) $true
+T 'закрыть: «Свернуть» — не оно' (UC 0x112 0xF020) $false
+T 'закрыть: WM_CLOSE снаружи — не Alt+F4' (UC 0x10 0) $false
+
+# «Эффекты анимации» Windows: переключили на ходу — остров сразу двигается иначе (Rider.cs, WindowsAnimationsChanged)
+function AM($msg, $w) { (Call 'IslandWindow' 'AnimationMessage' @([int]$msg, [IntPtr]$w)).Result }
+T 'анимации Windows: переключили «Эффекты анимации»' (AM 0x1A 0x1043) $true
+T 'анимации Windows: другая настройка — не в счёт' (AM 0x1A 0x2F) $false
+T 'анимации Windows: другое сообщение — не в счёт' (AM 0x7E 0x1043) $false
+function OM($saved, $win) { (Call 'IslandWindow' 'OwnMotion' @($saved, [bool]$win)).Result }
+T 'движение: своего выбора нет, анимации Windows включены — «Пружина»' (OM $null 1) 0
+T 'движение: своего выбора нет, анимации Windows выключены — «Меньше движения»' (OM '' 0) 5
+T 'движение: свой выбор остаётся и при выключенных анимациях' (OM '2' 0) 2
+T 'движение: неверное значение — как без выбора' (OM '9' 1) 0
+T 'движение: неверное значение при выключенных анимациях — «Меньше движения»' (OM 'x' 0) 5
+# сдвиги, покачивания и бегущие строки интерфейса смотрят на Still («Меньше движения» или выключенные анимации Windows).
+# Характер (пружины) и зверёк — только на выбор: свой «Пружина» или «Желе» при выключенных анимациях Windows остаётся,
+# зверёк гуляет и перелетает (без своего выбора характер и так «Меньше движения» — OwnMotion)
+$petFiles = @('Rider.cs', 'Walker.cs', 'Petting.cs', 'PetPage.cs')
+$motionUse = @(Get-ChildItem (Join-Path $here 'src') -Filter *.cs | Where-Object { $petFiles -notcontains $_.Name } | ForEach-Object { $fn = $_.Name; Select-String -Path $_.FullName -Pattern '\bReducedMotion\b' -CaseSensitive | ForEach-Object { $fn + ':' + $_.LineNumber } })
+T 'движение: ReducedMotion — только у характера и зверька, остальное — Still' ($motionUse -join ', ') ''
+$walkStill = @(Select-String -Path (Join-Path $here 'src\Walker.cs') -Pattern '\bStill\b' -CaseSensitive | ForEach-Object { 'Walker.cs:' + $_.LineNumber })
+T 'движение: прогулка зверька — по выбору характера, а не по анимациям Windows' ($walkStill -join ', ') ''
+$springSrc = Get-Content (Join-Path $here 'src\Rider.cs') -Raw -Encoding UTF8
+T 'движение: пружины — выбранного характера' ($springSrc -match 'void ApplySpringMotion\(int m\)\s*\{[^}]*switch \(m\)') $true
+
+# шрифт острова: «Как в Windows» — текст начертанием Text, крупные числа — Display; значки — Segoe Fluent Icons
+function FF($face, $big) { (Call 'IslandWindow' 'FaceFor' @($face, [bool]$big)).Result }
+T 'шрифт: «Как в Windows» — обычный текст начертанием Text' (FF '' 0) 'Segoe UI Variable Text, Segoe UI'
+T 'шрифт: «Как в Windows» — крупные числа начертанием Display' (FF $null 1) 'Segoe UI Variable Display, Segoe UI'
+T 'шрифт: свой шрифт — и для крупных чисел' (FF 'Georgia' 1) 'Georgia, Segoe UI'
+T 'шрифт: пробелы по краям не мешают' (FF ' Bahnschrift ' 0) 'Bahnschrift, Segoe UI'
+$iconsF = $asm.GetType('Kapsula.IslandWindow').GetField('Icons', [Reflection.BindingFlags]'NonPublic,Static')
+T 'значки острова: Segoe Fluent Icons, на Windows 10 — Segoe MDL2 Assets' $iconsF.GetValue($null).Source 'Segoe Fluent Icons, Segoe MDL2 Assets'
+$mdl2Only = @(Select-String -Path (Join-Path $here 'src\IslandWindow.cs'), (Join-Path $here 'src\Pet.cs'), (Join-Path $here 'src\Controls.cs') -Pattern 'FontFamily\("Segoe MDL2 Assets"\)')
+T 'значки: в острове, зверьке и плитках нет одного старого набора' $mdl2Only.Count 0
+
+# звук напоминаний, задач, таймера и помодоро — системный звук напоминаний, звук ошибки Windows только запасной (PlayCue)
+$cueSrc = (Get-ChildItem (Join-Path $here 'src') -Filter *.cs | ForEach-Object { Get-Content $_.FullName -Raw -Encoding UTF8 }) -join "`n"
+T 'звуки: «Восклицание» Windows — только запасной в PlayCue' ([regex]::Matches($cueSrc, 'SystemSounds\.Exclamation').Count) 1
+T 'звуки: системный звук напоминаний Windows' ($asm.GetType('Kapsula.IslandWindow').GetField('CueSound').GetValue($null)) 'Notification.Reminder'
+
+# окно настроек: как в Windows 11, курсор-рука — только у ссылок, у кнопок и переключателей — обычная стрелка
+$handRows = @(Select-String -Path (Join-Path $here 'src\SettingsWindow.cs') -Pattern 'Cursors\.Hand' -Encoding UTF8 | Where-Object { $_.Line -notmatch 'Hyperlink|Открыть раздел' })
+T 'настройки: курсор-рука только у ссылок' $handRows.Count 0
+
+# манифест exe (assets\kapsula.manifest): Windows 10 и 11 — Windows не выдаёт себя программе за Windows 8
+$exeText = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Resolve-Path $Exe).Path))
+T 'exe: в манифесте поддержка Windows 10 и 11' ($exeText.Contains('<supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>')) $true
+T 'exe: обычные права, без запроса администратора' ($exeText.Contains('level="asInvoker"')) $true
+
+# погода: раз в три часа — только когда прошлая попытка сорвалась из-за связи, а Windows говорит, что интернета нет
+function WE($known, $online, $noLink) { (Call 'IslandWindow' 'WeatherEvery' @([bool]$known, [bool]$online, [bool]$noLink)).Result }
+T 'погода: обычно — раз в полчаса' (WE 1 1 0) 30
+T 'погода: нет интернета и сервисы не ответили — раз в три часа' (WE 1 0 1) 180
+T 'погода: Windows пишет «нет интернета», а прогноз загрузился (VPN, прокси) — раз в полчаса' (WE 1 0 0) 30
+T 'погода: интернет есть, сервисы не ответили — раз в полчаса' (WE 1 1 1) 30
+T 'погода: про интернет ещё не знаем — раз в полчаса' (WE 0 0 1) 30
+# погода: сбой связи пишется в журнал только в первой загрузке после удачной
+foreach ($c in @(@(0, $true), @(1, $false), @(5, $false))) {
+    T "погода: сбой связи после $($c[0]) неудачных загрузок подряд — $(if ($c[1]) { 'в журнал' } else { 'не в журнал' })" ((Call 'Weather' 'LogNow' @([int]$c[0])).Result) $c[1]
+}
+
+# «Скоро дождь» (Weather.RainSoon): прошедший час сухой (меньше 30%, сейчас не льёт), в ближайший — 60% и больше;
+# не чаще раза в три часа, только с переключателем и городом; у MET Norway вероятностей нет (−1) — молчим
+$rnNow = [datetime]'2026-12-15 14:20'
+function RS($on, $city, $prev, $next, $code, $last) { (Call 'Weather' 'RainSoon' @([bool]$on, [bool]$city, [double]$prev, [double]$next, [int]$code, [datetime]$last, $rnNow)).Result }
+$rnNever = [datetime]::MinValue
+T 'дождь: сухо, в ближайший час 70% — предупредить' (RS 1 1 10 70 2 $rnNever) 70
+T 'дождь: ровно 60% — предупредить' (RS 1 1 0 60 3 $rnNever) 60
+T 'дождь: 59% — нет' (RS 1 1 0 59 3 $rnNever) -1
+T 'дождь: прошедший час 30% — уже не сухой' (RS 1 1 30 80 3 $rnNever) -1
+T 'дождь: прошедший час 29% — ещё сухой' (RS 1 1 29 80 3 $rnNever) 80
+T 'дождь: уже идёт (код 61) — нет' (RS 1 1 10 90 61 $rnNever) -1
+T 'дождь: морось (код 51) — нет' (RS 1 1 10 90 51 $rnNever) -1
+T 'дождь: туман (код 48) — можно' (RS 1 1 10 90 48 $rnNever) 90
+T 'дождь: переключатель выключен — нет' (RS 0 1 10 90 2 $rnNever) -1
+T 'дождь: города нет — нет' (RS 1 0 10 90 2 $rnNever) -1
+T 'дождь: MET Norway (вероятность −1) — молчим' (RS 1 1 -1 -1 2 $rnNever) -1
+T 'дождь: ближайшего часа нет (−1) — молчим' (RS 1 1 10 -1 2 $rnNever) -1
+T 'дождь: предупреждали 2 ч 59 мин назад — нет' (RS 1 1 10 90 2 $rnNow.AddMinutes(-179)) -1
+T 'дождь: предупреждали ровно 3 ч назад — снова можно' (RS 1 1 10 90 2 $rnNow.AddHours(-3)) 90
+T 'дождь: часы перевели назад (прошлый раз «в будущем») — можно' (RS 1 1 10 90 2 $rnNow.AddHours(1)) 90
+T 'дождь: 72,4% — 72' (RS 1 1 10 72.4 2 $rnNever) 72
+# почасовая вероятность у open-meteo — за предыдущий час: в начале текущего часа — прошедший, следующая — ближайший
+$rhM = $asm.GetType('Kapsula.Weather').GetMethod('RainHours')
+T 'дождь: часы — прошедший и ближайший' (($rhM.Invoke($null, @([object[]]@(5, 10, 70, 90), 1))) -join ' ') '10 70'
+T 'дождь: числа из JSON бывают decimal' (($rhM.Invoke($null, @([object[]]@([decimal]12, [decimal]65), 0))) -join ' ') '12 65'
+T 'дождь: ближайшего часа в прогнозе нет — −1' (($rhM.Invoke($null, @([object[]]@(5, 10), 1))) -join ' ') '-1 -1'
+T 'дождь: пустое значение в прогнозе — −1' (($rhM.Invoke($null, @([object[]]@(5, $null, 70), 1))) -join ' ') '-1 -1'
+T 'дождь: вероятностей в ответе нет — −1' (($rhM.Invoke($null, @($null, 0))) -join ' ') '-1 -1'
+foreach ($c in @(@(61, 'Скоро дождь'), @(3, 'Скоро дождь'), @(-1, 'Скоро дождь'), @(80, 'Скоро дождь'), @(71, 'Скоро снег'), @(86, 'Скоро снег'), @(95, 'Скоро гроза'))) {
+    T "дождь: заголовок при коде $($c[0]) — «$($c[1])»" ((Call 'Weather' 'RainTitle' @([int]$c[0])).Result) $c[1]
+}
+T 'дождь: подпись' ((Call 'Weather' 'RainSub' @([int]70)).Result) 'В ближайший час — 70%'
+T 'дождь: значок — погода ближайшего часа, если в ней осадки' ((Call 'Weather' 'RainArtCode' @([int]73)).Result) 73
+T 'дождь: значок — без осадков в коде всё равно дождь' ((Call 'Weather' 'RainArtCode' @([int]3)).Result) 61
+$wdT = $asm.GetType('Kapsula.WeatherData'); $wd0 = [Activator]::CreateInstance($wdT)
+T 'дождь: без данных (MET Norway) вероятности −1' "$($wdT.GetField('RainPrevHour').GetValue($wd0)) $($wdT.GetField('RainNextHour').GetValue($wd0)) $($wdT.GetField('CodeNextHour').GetValue($wd0))" '-1 -1 -1'
+$svcCode = Get-Content (Join-Path $here 'src\Services.cs') -Raw -Encoding UTF8
+T 'дождь: вероятность по часам — в том же запросе к open-meteo' ([regex]::IsMatch($svcCode, '&hourly=[a-z0-9_,]*precipitation_probability')) $true
+
+# --- погода: разбор ответа open-meteo (Weather.ParseOpenMeteo) на сохранённом ответе — Москва, вторник 15 декабря 2026, 14:15.
+# Часы: текущий и дальше через три; вероятность осадков за прошедший и ближайший час и погода ближайшего часа — для «Скоро дождь»
+$omJson = @'
+{"latitude":55.75,"longitude":37.625,"generationtime_ms":0.21,"utc_offset_seconds":10800,"timezone":"Europe/Moscow","timezone_abbreviation":"GMT+3","elevation":144.0,
+"current_units":{"time":"iso8601","interval":"seconds","temperature_2m":"°C","apparent_temperature":"°C","weather_code":"wmo code","is_day":"","wind_speed_10m":"m/s","wind_direction_10m":"°","relative_humidity_2m":"%","surface_pressure":"hPa"},
+"current":{"time":"2026-12-15T14:15","interval":900,"temperature_2m":-3.4,"apparent_temperature":-8.1,"weather_code":3,"is_day":1,"wind_speed_10m":4.2,"wind_direction_10m":225,"relative_humidity_2m":86,"surface_pressure":1001.3},
+"hourly_units":{"time":"iso8601","temperature_2m":"°C","weather_code":"wmo code","surface_pressure":"hPa","is_day":"","precipitation_probability":"%"},
+"hourly":{"time":["2026-12-15T00:00","2026-12-15T01:00","2026-12-15T02:00","2026-12-15T03:00","2026-12-15T04:00","2026-12-15T05:00","2026-12-15T06:00","2026-12-15T07:00","2026-12-15T08:00","2026-12-15T09:00","2026-12-15T10:00","2026-12-15T11:00","2026-12-15T12:00","2026-12-15T13:00","2026-12-15T14:00","2026-12-15T15:00","2026-12-15T16:00","2026-12-15T17:00","2026-12-15T18:00","2026-12-15T19:00","2026-12-15T20:00","2026-12-15T21:00","2026-12-15T22:00","2026-12-15T23:00","2026-12-16T00:00","2026-12-16T01:00","2026-12-16T02:00","2026-12-16T03:00","2026-12-16T04:00","2026-12-16T05:00","2026-12-16T06:00","2026-12-16T07:00","2026-12-16T08:00","2026-12-16T09:00","2026-12-16T10:00","2026-12-16T11:00"],
+"temperature_2m":[-5.0,-5.2,-5.5,-5.8,-6.0,-6.1,-6.3,-6.2,-5.9,-5.1,-4.3,-3.8,-3.5,-3.4,-3.4,-3.6,-4.0,-4.6,-5.0,-5.3,-5.6,-5.8,-6.0,-6.2,-6.4,-6.5,-6.7,-6.8,-6.9,-7.0,-7.0,-6.8,-6.4,-3.1,0.4,1.6],
+"weather_code":[3,3,3,3,3,3,3,3,3,2,2,3,3,3,3,61,61,63,61,3,71,71,73,3,3,3,2,2,1,1,0,0,0,1,1,2],
+"surface_pressure":[1003.0,1002.9,1002.8,1002.6,1002.5,1002.4,1002.2,1002.1,1002.0,1001.9,1001.8,1001.6,1001.5,1001.4,1001.3,1000.8,1000.0,999.3,998.9,998.6,998.4,998.3,998.3,998.4,998.6,998.9,999.3,999.8,1000.4,1001.0,1001.7,1002.3,1002.9,1003.4,1003.8,1004.1],
+"is_day":[0,0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,1],
+"precipitation_probability":[5,5,3,3,3,0,0,0,3,5,8,10,10,13,10,75,80,85,70,45,60,65,55,30,20,15,10,5,3,0,null,0,0,3,5,8]},
+"daily_units":{"time":"iso8601","weather_code":"wmo code","temperature_2m_max":"°C","temperature_2m_min":"°C","sunrise":"iso8601","sunset":"iso8601","uv_index_max":"","precipitation_probability_max":"%","precipitation_sum":"mm"},
+"daily":{"time":["2026-12-15","2026-12-16","2026-12-17","2026-12-18","2026-12-19","2026-12-20"],"weather_code":[63,73,3,2,0,71],"temperature_2m_max":[-1.6,-0.8,-4.2,-6.8,-8.1,-2.2],"temperature_2m_min":[-7.2,-7.4,-9.9,-12.3,-14.6,-9.1],
+"sunrise":["2026-12-15T08:56","2026-12-16T08:57","2026-12-17T08:58","2026-12-18T08:58","2026-12-19T08:59","2026-12-20T08:59"],"sunset":["2026-12-15T15:57","2026-12-16T15:57","2026-12-17T15:57","2026-12-18T15:57","2026-12-19T15:58","2026-12-20T15:58"],
+"uv_index_max":[0.35,0.4,0.3,0.45,0.5,0.3],"precipitation_probability_max":[85,70,15,5,0,40],"precipitation_sum":[1.3,2.1,0.0,0.0,0.0,0.4]}}
+'@
+$omP = $asm.GetType('Kapsula.Weather').GetMethod('ParseOpenMeteo', [Reflection.BindingFlags]'NonPublic,Static')
+function OmParse([string]$json) { $w = [Activator]::CreateInstance($wdT); [void]$omP.Invoke($null, @($json, $w)); return $w }
+function OmF($w, $f) { $wdT.GetField($f).GetValue($w) }
+function OmN($w, $f) { $wdT.GetField($f).GetValue($w).Count }   # сколько в списке — мимо конвейера: тот развернул бы список
+$omW = OmParse $omJson
+T 'open-meteo: сейчас — температура, ощущается, код, день, ветер, влажность' ("$(OmF $omW 'Temp') $(OmF $omW 'Feels') $(OmF $omW 'Code') $(OmF $omW 'IsDay') $(OmF $omW 'Wind') $(OmF $omW 'WindDir') $(OmF $omW 'Humidity')") '-3.4 -8.1 3 True 4.2 225 86'
+T 'open-meteo: давление в мм рт. ст. и изменение за три часа' ("$([Math]::Round((OmF $omW 'Pressure'), 1)) $([Math]::Round((OmF $omW 'PressureTrend'), 2))") '751 -1.5'
+T 'open-meteo: точка росы' ([Math]::Round((OmF $omW 'DewPoint'), 1)) -5.4
+T 'open-meteo: часы — с текущего (14:00), дальше через три, восемь колонок' ((OmF $omW 'Hours' | ForEach-Object { $_ -join ' ' }) -join ' | ') '14:00 ☁ −3° 3 1 | 17:00 ☂ −5° 63 0 | 20:00 ❄ −6° 71 0 | 23:00 ☁ −6° 3 0 | 02:00 ⛅ −7° 2 0 | 05:00 ☀ −7° 1 0 | 08:00 ☀ −6° 0 0 | 11:00 ⛅ 2° 2 1'
+T 'open-meteo: осадки — прошедший час 10%, ближайший 75%, ближайший час — дождь (61)' ("$(OmF $omW 'RainPrevHour') $(OmF $omW 'RainNextHour') $(OmF $omW 'CodeNextHour')") '10 75 61'
+T 'open-meteo: дни — сегодня и дальше по дням недели' ((OmF $omW 'Days' | ForEach-Object { $_ -join ' ' }) -join ' | ') 'Сегодня ☂ −2° −7° 63 | Ср ❄ −1° −7° 73 | Чт ☁ −4° −10° 3 | Пт ⛅ −7° −12° 2 | Сб ☀ −8° −15° 0 | Вс ❄ −2° −9° 71'
+T 'open-meteo: сегодня — макс., мин., восход, закат, УФ, осадки; УФ завтра' ("$(OmF $omW 'Max') $(OmF $omW 'Min') $(OmF $omW 'Sunrise') $(OmF $omW 'Sunset') $(OmF $omW 'Uv') $(OmF $omW 'RainProb') $(OmF $omW 'RainMm') $(OmF $omW 'UvTomorrow')") '-1.6 -7.2 08:56 15:57 0.35 85 1.3 0.4'
+T 'open-meteo: источник и ошибки нет' ("$(OmF $omW 'Source') [$(OmF $omW 'Error')]") 'Open-Meteo []'
+# вероятность ближайшего часа пустая (null) — данных нет, предупреждения не будет; остальной прогноз на месте
+$omW2 = OmParse ($omJson.Replace('"precipitation_probability":[5,5,3,3,3,0,0,0,3,5,8,10,10,13,10,75', '"precipitation_probability":[5,5,3,3,3,0,0,0,3,5,8,10,10,13,10,null'))
+T 'open-meteo: ближайший час без вероятности — −1, прогноз на месте' ("$(OmF $omW2 'RainPrevHour') $(OmF $omW2 'RainNextHour') $(OmF $omW2 'CodeNextHour') $(OmN $omW2 'Hours') $(OmN $omW2 'Days')") '-1 -1 61 8 6'
+# в ответе нет почасовой вероятности (прежний запрос) — −1, «Скоро дождь» молчит
+$omW3 = OmParse ($omJson.Replace('"precipitation_probability":[', '"precipitation_probability_x":['))
+T 'open-meteo: без почасовой вероятности — −1' ("$(OmF $omW3 'RainPrevHour') $(OmF $omW3 'RainNextHour')") '-1 -1'
+# текущий час — последний в прогнозе: ближайшего нет
+$omW4 = OmParse ($omJson.Replace('"current":{"time":"2026-12-15T14:15"', '"current":{"time":"2026-12-16T11:15"'))
+T 'open-meteo: текущий час последний — ближайшего часа нет' ("$(OmF $omW4 'RainPrevHour') $(OmF $omW4 'RainNextHour') $(OmF $omW4 'CodeNextHour') $(OmN $omW4 'Hours')") '-1 -1 -1 1'
+# непонятный ответ — исключение: его ловит Load и пишет «Не удалось получить прогноз…»
+$omBad = $false; try { [void](OmParse '{"hourly":{}}') } catch { $omBad = $true }
+T 'open-meteo: ответ без «current» — ошибка разбора, а не пустой прогноз' $omBad $true
+
+# --- погода: значки MET Norway — в коды WMO, как у open-meteo (Weather.MetCode); направление ветра (Weather.WindName)
+$mcM = $asm.GetType('Kapsula.Weather').GetMethod('MetCode', [Reflection.BindingFlags]'NonPublic,Static')
+function MC($s) { $a = New-Object object[] 1; $a[0] = $s; return $mcM.Invoke($null, $a) }
+foreach ($c in @(@('clearsky_day', 0), @('clearsky_night', 0), @('fair_polartwilight', 1), @('partlycloudy_night', 2), @('cloudy', 3), @('fog', 45),
+    @('lightrain', 61), @('rain', 63), @('heavyrain', 65), @('lightrainshowers_day', 80), @('rainshowers_night', 81), @('heavyrainshowers_day', 82),
+    @('sleet', 67), @('heavysleetshowers_night', 67), @('lightsnow', 71), @('snow', 73), @('heavysnow', 75), @('snowshowers_day', 85), @('heavysnowshowers_night', 86),
+    @('rainandthunder', 95), @('lightssleetshowersandthunder_day', 95), @('heavysnowandthunder', 95), @('новый_значок', 3), @('', 3), @($null, 3))) {
+    T "MET Norway: «$($c[0])» — код $($c[1])" (MC $c[0]) $c[1]
+}
+foreach ($c in @(@(0, 'С'), @(44, 'СВ'), @(90, 'В'), @(135, 'ЮВ'), @(180, 'Ю'), @(225, 'ЮЗ'), @(270, 'З'), @(315, 'СЗ'), @(337.6, 'С'), @(359, 'С'), @(360, 'С'), @(-90, 'З'), @(765, 'СВ'))) {
+    T "ветер: $($c[0])° — $($c[1])" ((Call 'Weather' 'WindName' @([double]$c[0])).Result) $c[1]
+}
+
+# уведомления Windows: после первого и второго падения подряд поток поднимается сразу, после третьего — раз в полчаса
+function NR($fails, $since) { (Call 'IslandWindow' 'NotifRetry' @([int]$fails, [int]$since)).Result }
+T 'уведомления: после первого падения — сразу снова' (NR 1 10000) $true
+T 'уведомления: после второго подряд — сразу снова' (NR 2 10000) $true
+T 'уведомления: после третьего подряд через десять секунд — нет' (NR 3 10000) $false
+T 'уведомления: после трёх подряд через 29 минут — нет' (NR 7 (29 * 60000)) $false
+T 'уведомления: после трёх подряд через полчаса — снова' (NR 7 (30 * 60000)) $true
+
+# эквалайзер в капсуле: полоски запускаются один раз — когда их видно и играет музыка — и не перезапускаются на каждое
+# обновление плеера; спрятали или пауза — останавливаются (IslandWindow.EqStep: 1 — запустить, -1 — остановить, 0 — ничего)
+function EQ($run, $vis, $play) { (Call 'IslandWindow' 'EqStep' @([bool]$run, [bool]$vis, [bool]$play)).Result }
+T 'эквалайзер: стали видны при музыке — запустить' (EQ 0 1 1) 1
+T 'эквалайзер: уже качаются — обновление плеера их не перезапускает' (EQ 1 1 1) 0
+T 'эквалайзер: спрятали (зверёк танцует сам, открыта панель) — остановить' (EQ 1 0 1) -1
+T 'эквалайзер: пауза — остановить' (EQ 1 1 0) -1
+T 'эквалайзер: спрятаны и стоят — ничего' (EQ 0 0 1) 0
+T 'эквалайзер: пауза, стоят — ничего' (EQ 0 1 0) 0
+
+# часы перелётов (IslandWindow.NowMs: прыжок зверька, карточка в историю, окно плавающего острова) идут вперёд
+# шагами меньше миллисекунды, а не по 15,6 мс, как Environment.TickCount. Наименьший шаг из 20 замеров — так
+# переключение потоков посреди замера проверку не валит
+$nm = $iwT.GetMethod('NowMs')
+$nmStep = [double]::MaxValue; $nmFwd = $true
+for ($i = 0; $i -lt 20; $i++) {
+    $a = $nm.Invoke($null, @()); $b = $a; $n = 0
+    while ($b -eq $a -and $n -lt 100000) { $b = $nm.Invoke($null, @()); $n++ }
+    if ($b -le $a) { $nmFwd = $false }
+    $nmStep = [Math]::Min($nmStep, $b - $a)
+}
+T 'часы перелётов идут вперёд' $nmFwd $true
+T 'часы перелётов: шаг меньше миллисекунды' ($nmStep -lt 1) $true
+
+# «Загрузки» (IslandWindow.TempDownloads): раз в секунду — только временные файлы браузеров по маске, а не вся папка
+$tmpDl = Join-Path ([IO.Path]::GetTempPath()) ('kapsula-dl-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force $tmpDl | Out-Null
+foreach ($n in 'a.crdownload', 'b.part', 'c.opdownload', 'd.download', 'e.txt', 'f.partial', 'g.mkv', 'h.part.txt') { 'x' | Set-Content (Join-Path $tmpDl $n) }
+T 'загрузки: только временные файлы браузеров' (((Call 'IslandWindow' 'TempDownloads' @([string]$tmpDl)).Result | ForEach-Object { [IO.Path]::GetFileName($_) } | Sort-Object) -join ',') 'a.crdownload,b.part,c.opdownload,d.download'
+Remove-Item -Recurse -Force $tmpDl
+
+# откуда скопировано (IslandWindow.ProcessExe): путь к exe процесса — у системы, без снимка всех процессов
+T 'буфер: путь к exe своего процесса' ((Call 'IslandWindow' 'ProcessExe' @([uint32]$PID)).Result) ((Get-Process -Id $PID).Path)
+T 'буфер: процесса нет — null' ($null -eq (Call 'IslandWindow' 'ProcessExe' @([uint32]0)).Result) $true
+
+# отметка Windows «не класть в журнал буфера» (IslandWindow.ClipNoHistory, формат CanIncludeInClipboardHistory):
+# DWORD 0 — не запоминаем, 1 — запоминаем; отметка есть, но не читается — тоже не запоминаем
+function ClipNH($v) { (Call 'IslandWindow' 'ClipNoHistory' @(,$v)).Result }
+T 'буфер: CanIncludeInClipboardHistory = 0 — не запоминаем' (ClipNH (New-Object IO.MemoryStream (,[byte[]](0, 0, 0, 0)))) $true
+T 'буфер: CanIncludeInClipboardHistory = 1 — запоминаем' (ClipNH (New-Object IO.MemoryStream (,[byte[]](1, 0, 0, 0)))) $false
+T 'буфер: отметка массивом байтов' (ClipNH ([byte[]](0, 0, 0, 0))) $true
+T 'буфер: отметка числом 1 — запоминаем' (ClipNH ([int]1)) $false
+T 'буфер: отметку не прочитать — не запоминаем' (ClipNH $null) $true
+T 'буфер: отметка короче DWORD — не запоминаем' (ClipNH (New-Object IO.MemoryStream (,[byte[]](1)))) $true
+
+# захват экрана (IslandWindow.CaptureAffinity): 0 — виден, 17 (WDA_EXCLUDEFROMCAPTURE) — скрыт. Во время демки Discord
+# остров скрыт и при «Показывать остров на скриншотах»: в трансляцию не попадают личные сообщения
+T 'захват: по умолчанию скрыт' (Call 'IslandWindow' 'CaptureAffinity' @($false, $false, $false, $false)).Result 17
+T 'захват: «на скриншотах» — виден' (Call 'IslandWindow' 'CaptureAffinity' @($false, $true, $false, $false)).Result 0
+T 'захват: «на скриншотах», но идёт демка — скрыт' (Call 'IslandWindow' 'CaptureAffinity' @($false, $true, $false, $true)).Result 17
+T 'захват: «на скриншотах», открыто матовое стекло — скрыт' (Call 'IslandWindow' 'CaptureAffinity' @($false, $true, $true, $false)).Result 17
+T 'захват: проверочная копия видна и во время демки' (Call 'IslandWindow' 'CaptureAffinity' @($true, $false, $false, $true)).Result 0
+
+# Qwen (QwenLocal): llama.cpp и модели закреплены — прямые адреса выпуска и коммита, у каждого файла своя SHA-256
+$qT = $asm.GetType('Kapsula.QwenLocal')
+$llTag = $qT.GetField('LlamaTag').GetValue($null)
+$llBase = "https://github.com/ggml-org/llama.cpp/releases/download/$llTag/"
+foreach ($k in 'vulkan', 'cuda-12', 'cuda-13') {
+    $r = Call 'QwenLocal' 'PinnedEngine' @($k, $null, $null, $null, $null)
+    T "qwen: движок $k — прямой адрес выпуска $llTag" ($r.Args[1].StartsWith($llBase + "llama-$llTag-bin-win-$k") -and $r.Args[1].EndsWith('-x64.zip')) $true
+    T "qwen: движок $k — SHA-256" ($r.Args[2] -cmatch '^[0-9a-f]{64}$') $true
+    if ($k -eq 'vulkan') { T 'qwen: у Vulkan нет библиотек CUDA' ($null -eq $r.Args[3] -and $null -eq $r.Args[4]) $true }
+    else {
+        T "qwen: библиотеки CUDA $k — из того же выпуска" ($r.Args[3].StartsWith($llBase + "cudart-llama-bin-win-$k.")) $true
+        T "qwen: библиотеки CUDA $k — SHA-256" ($r.Args[4] -cmatch '^[0-9a-f]{64}$') $true
+    }
+}
+$qBad = $false
+try { Call 'QwenLocal' 'PinnedEngine' @('rocm', $null, $null, $null, $null) | Out-Null } catch { $qBad = $true }
+T 'qwen: неизвестный движок — ошибка, а не пустой адрес' $qBad $true
+foreach ($m in $qT.GetField('Models').GetValue($null)) {
+    T "qwen: модель $($m.Id) — коммит" ($m.Rev -cmatch '^[0-9a-f]{40}$') $true
+    T "qwen: модель $($m.Id) — SHA-256 модели и зрения" (($m.Sha -cmatch '^[0-9a-f]{64}$') -and ($m.ProjSha -cmatch '^[0-9a-f]{64}$') -and $m.Sha -ne $m.ProjSha) $true
+    T "qwen: модель $($m.Id) — адрес из коммита, а не из main" ((Call 'QwenLocal' 'HfUrl' @($m.Repo, $m.Rev, $m.File)).Result) "https://huggingface.co/$($m.Repo)/resolve/$($m.Rev)/$($m.File)?download=true"
+}
+$qFile = [IO.Path]::GetTempFileName()
+[IO.File]::WriteAllBytes($qFile, [byte[]](@(1..255) + @(0..200)))
+T 'qwen: SHA-256 файла как у Get-FileHash' ((Call 'QwenLocal' 'FileSha256' @([string]$qFile)).Result) ((Get-FileHash $qFile -Algorithm SHA256).Hash.ToLowerInvariant())
+Remove-Item -Force $qFile
+
+# --- Окно настроек и приветствие с клавиатуры и для экранного диктора (Design.cs: A11y, Pressable); растягиваемое окно;
+# кнопки острова открывают настройки на нужной строке (SettingsWindow.Place)
+$bfS = [Reflection.BindingFlags]'Public,NonPublic,Static'
+function In4($x, $y) { (Call 'A11y' 'Inside' @([double]$x, [double]$y, [double]80, [double]30)).Result }
+T 'кнопка: отпустили над ней — нажатие' (In4 10 5) $true
+T 'кнопка: отпустили на самом краю — нажатие' (In4 80 30) $true
+T 'кнопка: увели курсор вправо — передумали' (In4 81 5) $false
+T 'кнопка: увели курсор вверх — передумали' (In4 10 -1) $false
+$stepM = $asm.GetType('Kapsula.A11y').GetMethod('Step')   # массив — прямо в Invoke: Call развернул бы его в object[]
+function St([bool[]]$shown, $from, $dir) { $stepM.Invoke($null, @($shown, [int]$from, [int]$dir)) }
+T 'стрелки: вниз — следующий раздел' (St @($true, $true, $true) 0 1) 1
+T 'стрелки: спрятанный раздел пропускается' (St @($true, $false, $true) 0 1) 2
+T 'стрелки: вверх с первого — остаётся на месте' (St @($true, $true) 0 -1) 0
+T 'стрелки: вниз с последнего видимого — остаётся на месте' (St @($true, $true, $false) 1 1) 1
+T 'стрелки: Home — первый видимый' (St @($false, $true, $true) -1 1) 1
+T 'стрелки: End — последний видимый' (St @($true, $true, $false) 3 -1) 1
+T 'рамка фокуса: стиль собирается' ($null -ne (Call 'A11y' 'Ring' @([double]4)).Result) $true
+T 'рамка фокуса: одна на одно скругление' ([object]::ReferenceEquals((Call 'A11y' 'Ring' @([double]10)).Result, (Call 'A11y' 'Ring' @([double]10)).Result)) $true
+
+function SK($cur, $min, $max, $step, $steps) { (Call 'SettingsWindow' 'SliderKey' @([double]$cur, [double]$min, [double]$max, [double]$step, [int]$steps)).Result }
+T 'ползунок: стрелка вправо — шаг вперёд' (SK 100 0 240 4 1) 104
+T 'ползунок: стрелка влево — шаг назад' (SK 100 0 240 4 -1) 96
+T 'ползунок: выше верхнего края не уходит' (SK 60 34 60 1 1) 60
+T 'ползунок: ниже нижнего края не уходит' (SK 0.8 0.8 2 0.05 -1) 0.8
+T 'ползунок: значение не по сетке встаёт на сетку' (SK 101 0 240 4 1) 104
+T 'ползунок: размер 100% → 105%' ([math]::Round((SK 1 0.8 2 0.05 1), 4)) 1.05
+
+function WS($w, $h) { ((Call 'SettingsWindow' 'WindowSize' @([double]$w, [double]$h)).Result) -join ' ' }
+T 'окно настроек: обычный экран — 840×700, сжать можно до 840×520' (WS 1920 1040) '840 700 840 520'
+T 'окно настроек: невысокий экран — окно не выше рабочей области' (WS 1366 600) '840 584 840 520'
+T 'окно настроек: совсем низкий экран — предел не выше самого окна' (WS 1366 480) '840 464 840 464'
+T 'окно настроек: узкий экран — не шире рабочей области' (WS 800 1040) '800 700 800 520'
+
+$layA = $asm.GetType('Kapsula.SettingsWindow').GetField('Layout', $bfS).GetValue($null)
+$secA = @{}; foreach ($l in $layA) { foreach ($t in $l) { $secA[$t] = $l[0] } }
+function PL($what, $prov) { ((Call 'SettingsWindow' 'Place' @([string]$what, [string]$prov)).Result) -join ' / ' }
+T 'остров → настройки: «Свой ключ…» при Claude' (PL 'key' 'Claude') 'Нейросети / Ключ Claude API'
+T 'остров → настройки: «Свой ключ…» при Gemini' (PL 'key' 'Gemini') 'Нейросети / Ключ Gemini API'
+T 'остров → настройки: у Qwen ключа нет — его скачивание' (PL 'key' 'Qwen') 'Нейросети / Скачать на компьютер'
+T 'остров → настройки: «Настройки…», когда сайт чата не открылся' (PL 'chat' 'Claude') 'Нейросети / Кто отвечает в чате'
+T 'остров → настройки: «Подключить в настройках» у Claude Code' (PL 'claudeCode' '') 'Нейросети / Claude Code на острове'
+T 'остров → настройки: «Подробнее» у Discord' (PL 'discord' '') 'Steam и Discord / Discord через Vencord'
+foreach ($w in @(@('key', 'Claude'), @('key', 'Gemini'), @('key', 'Qwen'), @('chat', ''), @('claudeCode', ''), @('discord', ''))) {
+    $pp2 = (Call 'SettingsWindow' 'Place' @([string]$w[0], [string]$w[1])).Result
+    T "остров → настройки: строка «$($pp2[1])» и правда в разделе «$($pp2[0])»" $secA[$pp2[1]] $pp2[0]
+}
+# приветствие: пока значок у часов держит core.txt, своего значка нет — совет ведёт к «Выйти из kapsula.txt» в «Общем»
+# (WelcomeWindow.SettingsTip)
+$tipCore = (Call 'WelcomeWindow' 'SettingsTip' @($true)).Result
+T 'приветствие: с core.txt — о значке у часов ни слова' ($tipCore.Contains('часов')) $false
+T 'приветствие: с core.txt — выход в разделе «Общее»' ($tipCore.Contains('раздел «Общее»')) $true
+T 'приветствие: строка «Выйти из kapsula.txt» и правда в «Общем»' $secA['Выйти из kapsula.txt'] 'Общее'
+T 'приветствие: без core.txt — правый клик по значку у часов' ((Call 'WelcomeWindow' 'SettingsTip' @($false)).Result.Contains('правый клик по значку kapsula.txt возле часов')) $true
+
+# ключи нейросетей: мягкая проверка вида ключа (SettingsWindow.KeyHint) — ключ сохраняется в любом случае
+function KH($k, $svc, $pre) { (Call 'SettingsWindow' 'KeyHint' @([string]$k, [string]$svc, [string]$pre)).Result }
+T 'ключ: Claude с «sk-ant-» — без предупреждения' (KH 'sk-ant-api03-abc' 'Claude' 'sk-ant-') ''
+T 'ключ: пробелы по краям не мешают' (KH '  sk-ant-api03-abc  ' 'Claude' 'sk-ant-') ''
+T 'ключ: в поле Claude — ключ Gemini' (KH 'AIzaSyB0' 'Claude' 'sk-ant-') 'Похоже, это не ключ Claude: такие начинаются с «sk-ant-».'
+T 'ключ: Gemini с «AIza» — без предупреждения' (KH 'AIzaSyB0' 'Gemini' 'AIza') ''
+T 'ключ: Gemini — регистр важен' (KH 'aizasyb0' 'Gemini' 'AIza') 'Похоже, это не ключ Gemini: такие начинаются с «AIza».'
+T 'ключ: у Cider сверять не с чем' (KH 'abc123' 'Cider' '') ''
+T 'ключ: пустое поле — без предупреждения' (KH '' 'Claude' 'sk-ant-') ''
+
+$swA = $asm.GetType('Kapsula.SettingsWindow')
+T 'диктор: у каждого цвета острова есть название' ($swA.GetField('SwatchNames', $bfS).GetValue($null).Length) ($swA.GetField('Palette', $bfS).GetValue($null).Length)
+
+# Pressable: у простого Border в этой сборке нет посредника для диктора — у Pressable он есть, с ролью и именем
+if ([Threading.Thread]::CurrentThread.GetApartmentState() -eq 'STA') {
+    Add-Type -AssemblyName PresentationFramework
+    $pb = [Activator]::CreateInstance($asm.GetType('Kapsula.Pressable'))
+    $pb.Child = New-Object System.Windows.Controls.TextBlock -Property @{ Text = 'Сохранить' }
+    $peer = [System.Windows.Automation.Peers.UIElementAutomationPeer]::CreatePeerForElement($pb)
+    T 'диктор: кнопку видно' ($null -ne $peer) $true
+    T 'диктор: имя кнопки — её надпись' $peer.GetName() 'Сохранить'
+    T 'диктор: роль — кнопка' $peer.GetAutomationControlType() 'Button'
+    T 'диктор: надпись не читается второй раз отдельным текстом' ($null -eq $peer.GetChildren()) $true
+    [System.Windows.Automation.AutomationProperties]::SetName($pb, 'Автоскрытие')
+    T 'диктор: своё имя важнее надписи' $peer.GetName() 'Автоскрытие'
+    $swT = $asm.GetType('Kapsula.Switch')
+    $script:swGot = $null
+    $swOn = $swT.GetConstructors()[0].Invoke(@($true, [System.Windows.Media.Colors]::Orange, [System.Windows.Media.Colors]::Gray, [Action[bool]]{ param($v) $script:swGot = $v }))
+    $swRoot = $swT.GetField('Root').GetValue($swOn)
+    T 'диктор: включённый переключатель — «включено»' ([System.Windows.Automation.AutomationProperties]::GetItemStatus($swRoot)) 'включено'
+    T 'клавиатура: Tab доходит до переключателя' $swRoot.Focusable $true
+    T 'клавиатура: у переключателя видна рамка фокуса' ($null -ne $swRoot.FocusVisualStyle) $true
+    # нажатию клавиши нужен источник ввода — невидимое окно без стиля WS_VISIBLE, 0×0, сразу закрывается
+    $kSrc = New-Object System.Windows.Interop.HwndSource 0, 0, 0, 0, 0, 'kapsula-test', ([IntPtr]::Zero)
+    try {
+        $kd = New-Object System.Windows.Input.KeyEventArgs ([System.Windows.Input.Keyboard]::PrimaryDevice, $kSrc, 0, ([System.Windows.Input.Key]::Space))
+        $kd.RoutedEvent = [System.Windows.UIElement]::KeyDownEvent
+        $swRoot.RaiseEvent($kd)
+        T 'клавиатура: пробел переключает' $script:swGot $false
+        T 'диктор: после пробела — «выключено»' ([System.Windows.Automation.AutomationProperties]::GetItemStatus($swRoot)) 'выключено'
+        $kd = New-Object System.Windows.Input.KeyEventArgs ([System.Windows.Input.Keyboard]::PrimaryDevice, $kSrc, 0, ([System.Windows.Input.Key]::Tab))
+        $kd.RoutedEvent = [System.Windows.UIElement]::KeyDownEvent
+        $swRoot.RaiseEvent($kd)
+        T 'клавиатура: Tab переключатель не трогает' ([System.Windows.Automation.AutomationProperties]::GetItemStatus($swRoot)) 'выключено'
+    } finally { $kSrc.Dispose() }
+}
+
+# --- «Монитор → Где активное окно» (Follow.cs): значение ключа «monitor», задержка перед переходом, когда остров спокоен
+foreach ($c in @(@('active', -2), @('1', 1), @('0', 0), @('', -1), @('-2', -1), @('два', -1))) {
+    T "монитор: ключ «$($c[0])» — $($c[1])" (Call 'IslandWindow' 'ParseMonitor' @($c[0])).Result $c[1]
+}
+T 'монитор: «Где активное окно» пишется словом' (Call 'IslandWindow' 'MonitorValue' @(-2)).Result 'active'
+T 'монитор: номер пишется как раньше' (Call 'IslandWindow' 'MonitorValue' @(1)).Result '1'
+T 'монитор: «active» туда и обратно' (Call 'IslandWindow' 'ParseMonitor' @((Call 'IslandWindow' 'MonitorValue' @(-2)).Result)).Result -2
+T 'монитор: окно на другом мониторе секунду — переходит' (Call 'IslandWindow' 'FollowReady' @(0, 1, 1000, $true)).Result $true
+T 'монитор: меньше секунды — ещё ждёт' (Call 'IslandWindow' 'FollowReady' @(0, 1, 400, $true)).Result $false
+T 'монитор: тот же монитор — не переходит' (Call 'IslandWindow' 'FollowReady' @(1, 1, 5000, $true)).Result $false
+T 'монитор: монитор окна не понять — не переходит' (Call 'IslandWindow' 'FollowReady' @(0, -1, 5000, $true)).Result $false
+T 'монитор: остров не спокоен — не переходит' (Call 'IslandWindow' 'FollowReady' @(0, 1, 5000, $false)).Result $false
+T 'монитор: свёрнутый и спокойный — можно' (Call 'IslandWindow' 'FollowCalm' @(0, $false, $false, $false)).Result $true
+foreach ($c in @(@(1, 'мини-плеер'), @(2, 'панель'), @(3, 'карточка'), @(4, 'строка команд'), @(5, 'библиотека'))) {
+    T "монитор: $($c[1]) — не переходит" (Call 'IslandWindow' 'FollowCalm' @($c[0], $false, $false, $false)).Result $false
+}
+T 'монитор: надпись в капсуле — не переходит' (Call 'IslandWindow' 'FollowCalm' @(0, $true, $false, $false)).Result $false
+T 'монитор: курсор у кромки — не переходит' (Call 'IslandWindow' 'FollowCalm' @(0, $false, $true, $false)).Result $false
+T 'монитор: остров тащат или идёт запись — не переходит' (Call 'IslandWindow' 'FollowCalm' @(0, $false, $false, $true)).Result $false
+T 'монитор: курсор у верхней кромки' (Call 'IslandWindow' 'AtTopEdge' @([double]500, [double]12, [double]0, [double]0, [double]1920)).Result $true
+T 'монитор: курсор ниже кромки' (Call 'IslandWindow' 'AtTopEdge' @([double]500, [double]300, [double]0, [double]0, [double]1920)).Result $false
+T 'монитор: кромка другого монитора не в счёт' (Call 'IslandWindow' 'AtTopEdge' @([double]2000, [double]5, [double]0, [double]0, [double]1920)).Result $false
+T 'монитор: кромка монитора справа' (Call 'IslandWindow' 'AtTopEdge' @([double]2000, [double]5, [double]1920, [double]0, [double]3840)).Result $true
+
+# --- «Отправить → Полка kapsula.txt» (ShelfSend.cs): разбор аргументов, пути в сообщении WM_COPYDATA, надпись, метка окна
+# и путь ярлыка. Настоящую папку «Отправить» проверки не трогают: путь ярлыка считается для выдуманной папки настроек
+$ssT = $asm.GetType('Kapsula.ShelfSend')
+$ssPaths = $ssT.GetMethod('Paths')
+function SsPaths($a) { $r = $ssPaths.Invoke($null, @(, [string[]]$a)); if ($null -eq $r) { '<нет>' } else { $r -join ' | ' } }
+T 'полка: пути из «Отправить»' (SsPaths @('C:\Users\a\Отчёт.pdf', 'D:\Фото\кот.png')) 'C:\Users\a\Отчёт.pdf | D:\Фото\кот.png'
+T 'полка: сетевая папка' (SsPaths @('\\nas\share\файл.txt')) '\\nas\share\файл.txt'
+T 'полка: повтор пути — один раз' (SsPaths @('C:\a.txt', 'c:\A.TXT')) 'C:\a.txt'
+T 'полка: без аргументов — обычный запуск' (SsPaths @()) '<нет>'
+T 'полка: перезапуск после обновления (--wait) — не пути' (SsPaths @('--wait')) '<нет>'
+T 'полка: ключ среди путей — обычный запуск' (SsPaths @('C:\a.txt', '--capturable')) '<нет>'
+T 'полка: неполный путь — обычный запуск' (SsPaths @('a.txt')) '<нет>'
+T 'полка: путь от корня без диска — не годится' (SsPaths @('\a.txt')) '<нет>'
+$ssList = [System.Collections.Generic.List[string]]::new()
+$ssList.Add('C:\a b\1.txt'); $ssList.Add('D:\2.png')
+$ssPacked = $ssT.GetMethod('Pack').Invoke($null, @(, $ssList.PSObject.BaseObject))   # список — прямо в Invoke: Call развернул бы его в object[]
+T 'полка: пути туда и обратно' (($ssT.GetMethod('Unpack').Invoke($null, @($ssPacked))) -join ' | ') 'C:\a b\1.txt | D:\2.png'
+T 'полка: в сообщении пустое, неполное и повторы — мимо' (($ssT.GetMethod('Unpack').Invoke($null, @("C:\a.txt`n`nrelative.txt`n--wait`nc:\A.txt"))) -join ' | ') 'C:\a.txt'
+$ssOn = $ssT.GetMethod('OnShelf')   # список — прямо в Invoke, как и выше
+T 'полка: тот же файл в другом регистре уже лежит' ($ssOn.Invoke($null, @($ssList.PSObject.BaseObject, 'c:\A B\1.TXT'))) $true
+T 'полка: другого файла на полке нет' ($ssOn.Invoke($null, @($ssList.PSObject.BaseObject, 'C:\a b\2.txt'))) $false
+$ssNb = [char]0xA0
+T 'полка: надпись — 1 файл' (Call 'ShelfSend' 'Text' @(1, 1)).Result "На полке · 1${ssNb}файл"
+T 'полка: надпись — 3 файла' (Call 'ShelfSend' 'Text' @(3, 3)).Result "На полке · 3${ssNb}файла"
+T 'полка: надпись — 5 файлов, а не все присланные' (Call 'ShelfSend' 'Text' @(5, 7)).Result "На полке · 5${ssNb}файлов"
+T 'полка: всё уже лежало на полке' (Call 'ShelfSend' 'Text' @(0, 2)).Result 'Уже на полке'
+T 'полка: класть нечего — без надписи' ($null -eq (Call 'ShelfSend' 'Text' @(0, 0)).Result) $true
+T 'полка: метка окна настоящей kapsula.txt' (Call 'ShelfSend' 'PropName' @('')).Result 'Kapsula.Shelf'
+$ssP1 = (Call 'ShelfSend' 'PropName' @('C:\Temp\store1')).Result; $ssP2 = (Call 'ShelfSend' 'PropName' @('C:\Temp\store2')).Result
+T 'полка: у проверочной копии своя метка' ($ssP1.StartsWith('Kapsula.Shelf.') -and $ssP1 -ne $ssP2) $true
+T 'полка: метка не зависит от регистра и косой черты в конце' (Call 'ShelfSend' 'PropName' @('c:\temp\STORE1\')).Result $ssP1
+T 'полка: ярлык проверочной копии — в её папке настроек' (Call 'ShelfSend' 'LinkPath' @((Call 'ShelfSend' 'LinkDir' @('C:\Temp\store1')).Result)).Result 'C:\Temp\store1\SendTo\Полка kapsula.txt.lnk'
+# сообщение WM_COPYDATA (COPYDATASTRUCT на x64: dwData 0, cbData 8, lpData 16): своё узнаётся по метке, чужое — мимо
+$ssStr = "C:\a.txt`nD:\b.png`nC:\a.txt"
+$ssData = [Runtime.InteropServices.Marshal]::StringToHGlobalUni($ssStr)
+$ssCds = [Runtime.InteropServices.Marshal]::AllocHGlobal(24)
+try {
+    [Runtime.InteropServices.Marshal]::WriteInt64($ssCds, 0, [long]$ssT.GetField('Magic').GetValue($null))
+    [Runtime.InteropServices.Marshal]::WriteInt32($ssCds, 8, $ssStr.Length * 2)
+    [Runtime.InteropServices.Marshal]::WriteIntPtr($ssCds, 16, $ssData)
+    $r = Call 'ShelfSend' 'Read' @($ssCds, $null)
+    T 'полка: своё сообщение узнаётся' $r.Result $true
+    T 'полка: пути из сообщения, без повторов' ($r.Args[1] -join ' | ') 'C:\a.txt | D:\b.png'
+    [Runtime.InteropServices.Marshal]::WriteInt32($ssCds, 8, 3)
+    $r = Call 'ShelfSend' 'Read' @($ssCds, $null)
+    T 'полка: испорченная длина — своё, но без путей' "$($r.Result) $($r.Args[1].Count)" 'True 0'
+    [Runtime.InteropServices.Marshal]::WriteInt64($ssCds, 0, 12345)
+    T 'полка: чужое сообщение — мимо' (Call 'ShelfSend' 'Read' @($ssCds, $null)).Result $false
+} finally { [Runtime.InteropServices.Marshal]::FreeHGlobal($ssCds); [Runtime.InteropServices.Marshal]::FreeHGlobal($ssData) }
+
+# README, «Что уходит в сеть»: там назван каждый адрес, к которому обращается код, — новый сетевой вызов без строки
+# в README проваливает проверки. Не считаются: этот компьютер, примеры, пространства имён XML, внутренние адреса
+# встроенного браузера и ссылки, которые открываются по клику в вашем браузере
+$readme = Get-Content (Join-Path $here 'README.md') -Raw -Encoding UTF8
+$netSec = [regex]::Match($readme, '(?s)## Что уходит в сеть(.*?)\n## ').Groups[1].Value
+T 'README: раздел «Что уходит в сеть» найден' ($netSec.Length -gt 0) $true
+$notNet = @('127.0.0.1', 'localhost', 'example.com', 'www.example.com', 'www.w3.org', 'www.microsoft.com', 'schemas.microsoft.com', 'probe.kapsula', 'camrx.kapsula',
+    'www.google.com', 'aistudio.google.com', 'console.anthropic.com', 'vencord.dev', 'steambrew.app')
+$netHosts = @{}
+foreach ($f in Get-ChildItem (Join-Path $here 'src') -Filter *.cs) {
+    $code = Get-Content $f.FullName -Raw -Encoding UTF8
+    foreach ($mm in [regex]::Matches($code, 'https?://([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)')) { $netHosts[$mm.Groups[1].Value.ToLowerInvariant()] = $f.Name }
+    foreach ($mm in [regex]::Matches($code, 'Host = "([a-z0-9-]+(?:\.[a-z0-9-]+)+)"')) { $netHosts[$mm.Groups[1].Value] = $f.Name }
+}
+$netMissing = @($netHosts.Keys | Where-Object { $notNet -notcontains $_ -and $netSec.IndexOf($_) -lt 0 } | Sort-Object | ForEach-Object { "$_ ($($netHosts[$_]))" })
+T 'README: в «Что уходит в сеть» есть все адреса из кода' ($netMissing -join ', ') ''
+T 'README: адреса из кода собраны' ($netHosts.Count -gt 15) $true
 
 "`nПройдено: $script:pass, не пройдено: $script:fail"
 # Код выхода — всегда явно: сборка релиза смотрит $LASTEXITCODE, а без exit он остаётся пустым и считается провалом

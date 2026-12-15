@@ -116,7 +116,7 @@ namespace Kapsula
                         };
                         tm.Start();
                     };
-                    c.Navigate("https://127.0.0.1:" + PhoneCam.Port + "/?k=" + Phone.Key);
+                    c.Navigate("https://127.0.0.1:" + PhoneCam.Port + "/?k=" + PhoneCam.Key);
                 }, ui);
             }, ui);
         }

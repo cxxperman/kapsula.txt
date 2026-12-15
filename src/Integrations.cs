@@ -633,12 +633,13 @@ namespace Kapsula
             return g;
         }
 
-        public static List<SteamGame> Scan()
+        // Все библиотеки Steam: папка самого Steam и папки из libraryfolders.vdf. Пусто — Steam не установлен
+        public static List<string> Libraries()
         {
-            var games = new List<SteamGame>();
+            var libs = new List<string>();
             string dir = Dir();
-            if (dir == null) return games;
-            var libs = new List<string> { dir };
+            if (dir == null) return libs;
+            libs.Add(dir);
             try
             {
                 string vdf = System.IO.Path.Combine(dir, @"steamapps\libraryfolders.vdf");
@@ -647,18 +648,28 @@ namespace Kapsula
                         if (!libs.Exists(delegate(string x) { return string.Equals(x, p, StringComparison.OrdinalIgnoreCase); })) libs.Add(p);
             }
             catch { }
+            return libs;
+        }
+
+        public static List<SteamGame> Scan()
+        {
+            var games = new List<SteamGame>();
+            List<string> libs = Libraries();
+            if (libs.Count == 0) return games;
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (string lib in libs)
             {
                 try
                 {
                     string apps = System.IO.Path.Combine(lib, "steamapps");
                     if (!System.IO.Directory.Exists(apps)) continue;
-                    foreach (string f in System.IO.Directory.GetFiles(apps, "appmanifest_*.acf"))
+                    // время и размер файла приходят вместе со списком папки — отдельно файлы не открываются
+                    foreach (System.IO.FileInfo fi in new System.IO.DirectoryInfo(apps).EnumerateFiles("appmanifest_*.acf"))
                     {
                         try
                         {
-                            SteamGame g = ParseManifest(System.IO.File.ReadAllText(f));
-                            if (g != null && g.InstallDir.Length > 0) g.Dir = System.IO.Path.Combine(apps, "common", g.InstallDir);
+                            seen.Add(fi.FullName);
+                            SteamGame g = Manifest(fi.FullName, fi.LastWriteTimeUtc, fi.Length);
                             if (g != null && !games.Exists(delegate(SteamGame x) { return x.Id == g.Id; })) games.Add(g);
                         }
                         catch { }
@@ -666,8 +677,38 @@ namespace Kapsula
                 }
                 catch { }
             }
+            // манифесты, которых больше нет (игру удалили, диск с библиотекой отключили), из памяти — тоже
+            lock (manifests)
+            {
+                var gone = new List<string>();
+                foreach (string p in manifests.Keys) if (!seen.Contains(p)) gone.Add(p);
+                foreach (string p in gone) manifests.Remove(p);
+            }
             games.Sort(delegate(SteamGame a, SteamGame b) { return string.Compare(a.Name, b.Name, StringComparison.CurrentCultureIgnoreCase); });
             return games;
+        }
+
+        // Разобранные appmanifest_*.acf: путь → (время изменения, размер, игра или null — не игра). Scan идёт раз в 15 секунд
+        // и при сборе библиотеки, а меняются манифесты редко (установка, обновление, загрузка) — заново читаются только они
+        class ManifestMemo { public DateTime Write; public long Length; public SteamGame Game; }
+        static readonly Dictionary<string, ManifestMemo> manifests = new Dictionary<string, ManifestMemo>(StringComparer.OrdinalIgnoreCase);
+
+        // Игра из манифеста path: тот же файл (время изменения и размер не поменялись) — из памяти, иначе — с диска.
+        // Отдаётся копия: прочитанное в памяти никто не изменит. null — не игра
+        public static SteamGame Manifest(string path, DateTime writeUtc, long length)
+        {
+            ManifestMemo m;
+            lock (manifests)
+                if (!manifests.TryGetValue(path, out m) || m.Write != writeUtc || m.Length != length) m = null;
+            if (m == null)
+            {
+                SteamGame g = ParseManifest(System.IO.File.ReadAllText(path));
+                if (g != null && g.InstallDir.Length > 0) g.Dir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(path), "common", g.InstallDir);
+                m = new ManifestMemo { Write = writeUtc, Length = length, Game = g };
+                lock (manifests) manifests[path] = m;
+            }
+            SteamGame c = m.Game;
+            return c == null ? null : new SteamGame { Id = c.Id, Name = c.Name, InstallDir = c.InstallDir, Dir = c.Dir, State = c.State };
         }
 
         // Значок игры из кэша библиотеки Steam на диске (маленькая квадратная картинка). null — если его там нет.
@@ -757,12 +798,18 @@ namespace Kapsula
             return new EpicGame { Name = name, Dir = dir, Exe = full, AppName = app, Uri = LaunchUri(ns, item, app) };
         }
 
+        // Папка манифестов: по файлу .item на каждую установленную игру
+        public static string ManifestDir()
+        {
+            return System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), @"Epic\EpicGamesLauncher\Data\Manifests");
+        }
+
         public static List<EpicGame> Scan()
         {
             var games = new List<EpicGame>();
             try
             {
-                string dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), @"Epic\EpicGamesLauncher\Data\Manifests");
+                string dir = ManifestDir();
                 if (!System.IO.Directory.Exists(dir)) return games;
                 foreach (string f in System.IO.Directory.GetFiles(dir, "*.item"))
                 {

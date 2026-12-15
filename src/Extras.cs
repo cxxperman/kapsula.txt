@@ -22,7 +22,9 @@ namespace Kapsula
             {
                 StartOverlays();
                 if (Store.Get("phoneRemote") == "1") Phone.Start(this);
-                if (PhoneCam.Installed) PhoneCam.Start(this);
+                // камера: при запуске — только заставка в памяти кадров; порт для телефона откроется, когда камеру откроют.
+                // Проверочные запуски (KAPSULA_TEST_STORE) настоящую память камеры и реестр не трогают
+                if (PhoneCam.Installed && !Store.Test) PhoneCam.Prepare(this);
             }), DispatcherPriority.ApplicationIdle);
         }
 
@@ -41,20 +43,27 @@ namespace Kapsula
         // а когда телефон подключился, панель закрывается сама.
         Border qrPanel;
         Image qrImage;
+        Border qrBox;            // белая подложка кода
+        ColumnDefinition qrCol;  // колонка кода: без кода — нулевой ширины
         TextBlock qrTitle;
         StackPanel qrLines;
         bool qrWasPinned;
+        string qrUrl;            // ссылка в показанном коде; null — код не показан или панель с причиной
 
+        // url == null — та же панель без кода: сервер для телефона не запустился, в lines — причина
         public void ShowQrInIsland(string url, string title, string[] lines)
         {
+            qrUrl = url;
             if (qrPanel == null)
             {
                 var g = new Grid();
-                g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(250) });
+                qrCol = new ColumnDefinition { Width = new GridLength(250) };
+                g.ColumnDefinitions.Add(qrCol);
                 g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 qrImage = new Image { Width = 226, Height = 226 };
                 RenderOptions.SetBitmapScalingMode(qrImage, BitmapScalingMode.NearestNeighbor);
-                g.Children.Add(new Border { Background = Brushes.White, CornerRadius = new CornerRadius(20), Padding = new Thickness(10), Child = qrImage, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center });
+                qrBox = new Border { Background = Brushes.White, CornerRadius = new CornerRadius(20), Padding = new Thickness(10), Child = qrImage, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center };
+                g.Children.Add(qrBox);
                 var right = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0) };
                 qrTitle = new TextBlock { Foreground = Fg, FontSize = 18, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap };
                 right.Children.Add(qrTitle);
@@ -68,7 +77,9 @@ namespace Kapsula
                 qrPanel = new Border { Background = Ink, Padding = new Thickness(26, 22, 22, 22), Child = g, Visibility = Visibility.Collapsed };
                 expandedHost.Children.Add(qrPanel);
             }
-            qrImage.Source = QrMake.Render(url, 8);
+            qrImage.Source = url == null ? null : QrMake.Render(url, 8);
+            qrBox.Visibility = url == null ? Visibility.Collapsed : Visibility.Visible;
+            qrCol.Width = new GridLength(url == null ? 0 : 250);
             qrTitle.Text = title;
             qrLines.Children.Clear();
             foreach (string l in lines)
@@ -85,6 +96,13 @@ namespace Kapsula
             if (qrPanel == null || qrPanel.Visibility != Visibility.Visible) return;
             qrPanel.Visibility = Visibility.Collapsed;
             SetPinned(qrWasPinned);
+        }
+
+        // Сервер для телефона закрылся сам (Phone.Tick, PhoneCam.Tick): его код на острове вёл бы в никуда — прячем.
+        // Код другого сервера и панель с причиной не трогаем
+        public void HideQrFor(string url)
+        {
+            if (url != null && url == qrUrl) HideQrInIsland();
         }
 
         // телефон начал или перестал работать камерой
@@ -104,7 +122,10 @@ namespace Kapsula
         void ExtrasTick()
         {
             CallTick();
+            DemoCaptureCheck();   // демка Discord кончилась или Discord пропал — остров снова виден программам записи, если так настроено
             OverlaysTick();
+            // раз в 30 секунд: пульт без дела 20 минут или в общественной сети, камера без телефона 10 минут — закрываем порт
+            if (tick % 60 == 11) { Phone.Tick(); PhoneCam.Tick(); }
         }
 
         // ================================================================ Уведомления

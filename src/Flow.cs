@@ -70,7 +70,7 @@ namespace Kapsula
         {
             if (!CardCanExpand()) return;
             int p = cardPage >= 0 && TabAvailable(cardPage) ? cardPage : page;
-            bool hero = cardNote && p == PNotif && !ReducedMotion && HeroCapture();
+            bool hero = cardNote && p == PNotif && !Still && HeroCapture();
             if (p != page) ShowPage(p);
             else if (p == PNotif) RenderNotifPage();
             hoverBlock = false;
@@ -96,7 +96,7 @@ namespace Kapsula
         readonly Image[] heroImg = new Image[3];
         readonly FrameworkElement[] heroFrom = new FrameworkElement[3], heroTo = new FrameworkElement[3];
         readonly Rect[] heroAtRect = new Rect[3];
-        int heroAt;
+        double heroAt;              // начало перелёта — по точным часам NowMs (IslandWindow.cs)
         bool heroOn;
         const int HeroMs = 480;
 
@@ -155,7 +155,7 @@ namespace Kapsula
                 heroImg[i].Opacity = 1;
                 heroImg[i].Visibility = Visibility.Visible;
             }
-            heroAt = Environment.TickCount;
+            heroAt = NowMs();
             heroOn = true;
             Wake();
         }
@@ -165,7 +165,7 @@ namespace Kapsula
         {
             if (!heroOn) return;
             if (state != 2 || page != PNotif) { HeroEnd(); return; }
-            double p = Clamp01(unchecked(Environment.TickCount - heroAt) / (double)HeroMs);
+            double p = Clamp01((NowMs() - heroAt) / HeroMs);
             double e = 1 - Math.Pow(1 - p, 3);
             double f = Clamp01((p - 0.8) / 0.2);   // в конце копии растворяются в настоящей строке
             for (int i = 0; i < 3; i++)

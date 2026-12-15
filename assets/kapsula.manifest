@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- Манифест Kapsula.exe (build.ps1, /win32manifest): обычные права и поддержка Windows 10 и 11. Без supportedOS
+     Windows считает программу написанной для Windows 8 и называет себя ей (Environment.OSVersion в отчёте об ошибке).
+     Масштаб каждого монитора отдельно (dpiAwareness PerMonitorV2) пока не включён: WPF тогда пересчитывает
+     все размеры острова, стекла и зверька при переходе между мониторами — это проверяется на двух мониторах. -->
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity version="1.0.0.0" name="Kapsula.app"/>
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">
+    <security>
+      <requestedPrivileges xmlns="urn:schemas-microsoft-com:asm.v3">
+        <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+    </application>
+  </compatibility>
+</assembly>

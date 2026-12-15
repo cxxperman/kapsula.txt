@@ -1,7 +1,9 @@
 // Kapsula — «остров» для Windows. Часть исходного кода: Phone.cs
 // Телефон как пульт: маленький веб-сервер только в домашней сети. Телефон открывает страницу по QR-коду
 // (в адресе — случайный ключ), а дальше управляет музыкой, громкостью, слайдами, курсором и забирает файлы с полки.
-// По умолчанию выключено; включается в настройках. Без ключа сервер отвечает «нет доступа».
+// По умолчанию выключено; включается в настройках. Без ключа сервер отвечает «нет доступа». В сети, которую Windows
+// считает общественной, включается только с вашего разрешения — его спрашивают один раз для каждой сети (NetsKey).
+// Через 20 минут без запросов выключается сам — до следующего показа QR-кода.
 using System;
 using System.Collections.Generic;
 using System.Net;
@@ -25,28 +27,128 @@ namespace Kapsula
         static readonly List<string> shared = new List<string>();
         public static bool Running { get { return listener != null; } }
 
-        public static string Key { get { return Token; } }
+        // Секретные ключи ссылок из QR-кодов. У пульта и у камеры (PhoneCam.KeyName) — свои: ссылка пульта, попавшая
+        // не туда, не пускает чужое видео в «Kapsula Camera», и наоборот
+        public const string KeyName = "phoneToken";
+        public static string Key { get { return Secret(KeyName); } }
+        static string Token { get { return Key; } }
+        static readonly object keyLock = new object();
 
-        static string Token
+        // Ключ из настроек по имени; нет или испорчен — новый, и он сразу сохраняется
+        public static string Secret(string name)
         {
-            get
+            lock (keyLock)
             {
-                string t = Store.Get("phoneToken");
-                if (t.Length < 16)
-                {
-                    var b = new byte[12];
-                    using (var r = System.Security.Cryptography.RandomNumberGenerator.Create()) r.GetBytes(b);
-                    t = BitConverter.ToString(b).Replace("-", "").ToLowerInvariant();
-                    Store.Set("phoneToken", t);
-                }
-                return t;
+                string t = Store.Get(name), ok = SecretOr(t);
+                if (ok != t) Store.Set(name, ok);
+                return ok;
             }
+        }
+
+        // Новая ссылка: старый ключ сразу перестаёт подходить
+        public static void Renew(string name) { lock (keyLock) Store.Set(name, SecretOr(null)); }
+
+        // Сохранённый ключ годится (не короче 16 знаков) — он и остаётся; иначе — новый случайный, 24 знака
+        public static string SecretOr(string saved)
+        {
+            if (saved != null && saved.Length >= 16) return saved;
+            var b = new byte[12];
+            using (var r = System.Security.Cryptography.RandomNumberGenerator.Create()) r.GetBytes(b);
+            return BitConverter.ToString(b).Replace("-", "").ToLowerInvariant();
+        }
+
+        // Пульт выключается сам после 20 минут без запросов — порт не висит открытым сутками. Снова включается по
+        // «Показать QR-код» в настройках и по «На телефон» на острове (ShowQr). Камера — через 10 минут без телефона
+        public const int IdleMs = 20 * 60 * 1000;
+        static int lastUse;      // Environment.TickCount: запуск, показ QR-кода или запрос с верным ключом
+        static string qrShown;   // ссылка в QR-коде на острове: пульт выключился — этот код больше не показываем
+
+        // Пора закрывать сервер для телефона: подключений (busy) нет, а с last прошло не меньше limitMs.
+        // Время — Environment.TickCount, разность считается с переполнением
+        public static bool Idle(int last, int now, int busy, int limitMs)
+        {
+            return busy <= 0 && unchecked(now - last) >= limitMs;
+        }
+
+        // Пульт включён в настройках, но не работает только из-за общественной сети (Start или Tick). Tick проверяет сеть
+        // снова и, когда Windows сочтёт её частной, включает пульт сам: сразу после входа в Windows сеть ещё «определяется»
+        // и числится общественной. Снимается при запуске и при выключении (Stop)
+        static bool netOff;
+        static int netBusy;      // проверка сети из Tick идёт в фоне
+
+        // Раз в 30 секунд из острова: пульт 20 минут без дела — выключаем; сеть стала общественной — выключаем;
+        // пульт стоит из-за сети, а она стала частной — включаем
+        public static void Tick()
+        {
+            var w = island;
+            if (w == null) return;
+            if (Running && Idle(lastUse, Environment.TickCount, 0, IdleMs))
+            {
+                Stop();
+                w.HideQrFor(qrShown);
+                return;
+            }
+            if (!Running && !(netOff && Store.Get("phoneRemote") == "1")) return;
+            // Сеть — в фоне: служба списка сетей Windows при смене сети отвечает не сразу, а остров замирать не должен
+            if (Interlocked.CompareExchange(ref netBusy, 1, 0) != 0) return;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    // вопрос про общественную сеть отсюда не задаём никогда — только по действию человека (Enable, ShowQr)
+                    string netName, netIds;
+                    string why = NetBlock(out netName, out netIds);
+                    w.Dispatcher.BeginInvoke(new Action(delegate
+                    {
+                        // пока проверяли, пульт могли выключить или включить — решаем по тому, что сейчас
+                        if (Running)
+                        {
+                            if (why == null) return;
+                            Stop();
+                            Error = why;
+                            netOff = true;
+                            w.HideQrFor(qrShown);
+                        }
+                        else if (netOff && Store.Get("phoneRemote") == "1") Open(w, why);
+                    }));
+                }
+                catch { }
+                finally { Interlocked.Exchange(ref netBusy, 0); }
+            });
         }
 
         // Адрес компьютера в домашней сети (192.168.x.x, 10.x.x.x, 172.16–31.x.x)
         public static string LanIp()
         {
+            string adapter;
+            return LanAddress(out adapter);
+        }
+
+        // То же и сетевой адаптер этого адреса (NetworkInterface.Id, вида {GUID}) — по нему ищется сеть в Windows (NetCategory)
+        public static string LanAddress(out string adapter)
+        {
             string best = null;
+            adapter = null;
+            foreach (var a in LanList())
+            {
+                best = a.Value; adapter = a.Key;
+                if (best.StartsWith("192.")) break;   // 192.168.x.x — первым: это почти всегда домашний роутер
+            }
+            return best;
+        }
+
+        // Все адаптеры с адресом домашней сети (NetworkInterface.Id). Пульт слушает их все, поэтому и сеть проверяется у всех
+        public static List<string> LanAdapters()
+        {
+            var r = new List<string>();
+            foreach (var a in LanList()) if (!r.Contains(a.Key)) r.Add(a.Key);
+            return r;
+        }
+
+        // Адаптеры с адресом домашней сети и шлюзом, без виртуальных и VPN: id адаптера и адрес — по порядку Windows
+        static List<KeyValuePair<string, string>> LanList()
+        {
+            var r = new List<KeyValuePair<string, string>>();
             try
             {
                 foreach (var ni in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
@@ -61,12 +163,213 @@ namespace Kapsula
                     {
                         if (a.Address.AddressFamily != AddressFamily.InterNetwork) continue;
                         byte[] b = a.Address.GetAddressBytes();
-                        if (b[0] == 192 && b[1] == 168 || b[0] == 10 || b[0] == 172 && b[1] >= 16 && b[1] <= 31) { best = a.Address.ToString(); if (b[0] == 192) return best; }
+                        if (b[0] == 192 && b[1] == 168 || b[0] == 10 || b[0] == 172 && b[1] >= 16 && b[1] <= 31) r.Add(new KeyValuePair<string, string>(ni.Id, a.Address.ToString()));
                     }
                 }
             }
             catch { }
-            return best;
+            return r;
+        }
+
+        // ---- сеть в Windows: частная (дом, работа) или общественная (кафе, гостиница, вокзал)
+        // Почему пульт нельзя включить; null — можно. Пульт слушает все адаптеры, а ноутбук бывает одновременно дома по кабелю
+        // и в Wi-Fi гостиницы — поэтому нельзя, если хоть один адаптер с адресом домашней сети — в общественной.
+        // Общественные сети, в которых вы разрешили пульт (NetsKey), считаются частными. name — имя общественной сети,
+        // ids — общественные сети, которые вы ещё не разрешали (NetScan). Сети нет или Windows не ответила — не мешаем
+        static string NetBlock(out string name, out string ids)
+        {
+            name = null; ids = null;
+            List<string> adapters = LanAdapters();
+            if (adapters.Count == 0) return null;   // сети нет — об этом скажет ShowQr
+            int cat = NetScan(adapters, Store.Get(NetsKey), out name, out ids);
+            return NetBlockText(cat, name);
+        }
+
+        // Общественные сети, в которых вы разрешили пульт: GUID сетей Windows (INetwork.GetNetworkId) через запятую.
+        // Не имя: имя сети любой может назвать «Дом», а GUID у каждой сети свой
+        public const string NetsKey = "phoneNets";
+
+        // Вопрос перед включением пульта в общественной сети, которую вы ещё не разрешали (AllowNet)
+        public static string NetAskText(string name)
+        {
+            bool named = !string.IsNullOrEmpty(name);
+            return "Windows считает " + (named ? "сеть «" + name + "»" : "эту сеть") + " общественной — в ней к пульту могут подключиться и чужие устройства рядом, " +
+                "а защищает его только секретная ссылка из QR-кода. Включить пульт в " + (named ? "этой сети" : "ней") + "?\n\n" +
+                "Ответите «Да» — kapsula.txt запомнит эту сеть и больше не спросит. Если это ваша домашняя сеть, её можно сделать частной: " +
+                "«Параметры» → «Сеть и Интернет» → свойства сети → «Частная сеть».";
+        }
+
+        // Список разрешённых сетей из настроек: GUID в одном виде (строчные, без скобок), без повторов, пустых и испорченных.
+        // Разделитель — запятая; «|», «;» и пробел тоже понимаем
+        public static List<string> NetIds(string list)
+        {
+            var r = new List<string>();
+            if (string.IsNullOrEmpty(list)) return r;
+            foreach (string s in list.Split(new[] { ',', '|', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                Guid g;
+                if (!Guid.TryParse(s.Trim(), out g) || g == Guid.Empty) continue;
+                string id = g.ToString("D");
+                if (!r.Contains(id)) r.Add(id);
+            }
+            return r;
+        }
+
+        // Сеть id есть среди разрешённых (list)
+        public static bool NetAllowed(string list, string id)
+        {
+            List<string> one = NetIds(id);
+            return one.Count == 1 && NetIds(list).Contains(one[0]);
+        }
+
+        // Разрешённые сети после «Да»: к прежним (list) добавлены новые (ids), без повторов
+        public static string NetAllow(string list, string ids)
+        {
+            List<string> r = NetIds(list);
+            foreach (string id in NetIds(ids)) if (!r.Contains(id)) r.Add(id);
+            return string.Join(",", r);
+        }
+
+        // Спросить про общественную сеть (NetAskText) — только по действию человека: при запуске и из Tick не спрашиваем.
+        // «Да» — запоминаем сети ids (NetsKey), дальше они как частные. owner — окно, над которым вопрос; null — без окна
+        static bool AllowNet(Window owner, string name, string ids)
+        {
+            string text = NetAskText(name);
+            MessageBoxResult r = owner != null
+                ? MessageBox.Show(owner, text, "kapsula.txt", MessageBoxButton.YesNo, MessageBoxImage.Question)
+                : MessageBox.Show(text, "kapsula.txt", MessageBoxButton.YesNo, MessageBoxImage.Question);
+            if (r != MessageBoxResult.Yes) return false;
+            Store.Set(NetsKey, NetAllow(Store.Get(NetsKey), ids));
+            return true;
+        }
+
+        // Тип сети для нескольких адаптеров: общественная (0), если хоть один в ней, — иначе тип первого найденного;
+        // have — что уже набрали (-1 — пока ничего), next — тип следующего адаптера
+        public static int Stricter(int have, int next)
+        {
+            if (have == 0 || next == 0) return 0;
+            return have < 0 ? next : have;
+        }
+
+        // category — NLM_NETWORK_CATEGORY: 0 — общественная, 1 — частная, 2 — сеть домена; -1 — не узнали
+        public static string NetBlockText(int category, string name)
+        {
+            if (category != 0) return null;
+            return "Windows считает сеть" + (string.IsNullOrEmpty(name) ? "" : " «" + name + "»") + " общественной — в такой сети пульт не включается. " +
+                "Если это ваша домашняя сеть, сделайте её частной: «Параметры» → «Сеть и Интернет» → свойства сети → «Частная сеть».";
+        }
+
+        // Тип сети, к которой подключён адаптер (NetworkInterface.Id), и её имя — у службы списка сетей Windows
+        // (INetworkListManager); -1 — адаптер не нашёлся или служба не ответила
+        public static int NetCategory(string adapter, out string name)
+        {
+            return NetCategories(new List<string> { adapter }, out name);
+        }
+
+        // То же для нескольких адаптеров (Stricter): общественная, если хоть один в ней, и имя этой сети
+        public static int NetCategories(List<string> adapters, out string name)
+        {
+            string ids;
+            return NetScan(adapters, null, out name, out ids);
+        }
+
+        // То же, но общественные сети из allowed (NetsKey — в них вы разрешили пульт) считаются частными. ids — общественные
+        // сети, которые вы ещё не разрешали (GUID через запятую); null — таких нет или Windows не назвала GUID хоть одной из них:
+        // тогда запомнить разрешение не выйдет, и пульт в этой сети не включается, как раньше.
+        // Объекты службы освобождаются сразу, а не ждут сборщика мусора: проверка идёт раз в 30 секунд, пока пульт работает
+        public static int NetScan(List<string> adapters, string allowed, out string name, out string ids)
+        {
+            name = null; ids = null;
+            var want = new List<Guid>();
+            foreach (string a in adapters) { try { want.Add(new Guid(a)); } catch { } }
+            if (want.Count == 0) return -1;
+            List<string> ok = NetIds(allowed);
+            var open = new List<string>();   // общественные сети, которые вы ещё не разрешали
+            bool unnamed = false;            // у такой сети Windows не назвала GUID
+            int cat = -1;
+            object nlm = null;
+            IEnumNetworkConnections list = null;
+            try
+            {
+                nlm = new NetworkListManagerClass();
+                list = ((INetworkListManager)nlm).GetNetworkConnections();
+                // до конца списка, а не до первой общественной: разрешать нужно все сразу, иначе пульт выключит следующая
+                for (int i = 0; i < 64; i++)
+                {
+                    INetworkConnection c;
+                    int got;
+                    if (list.Next(1, out c, out got) != 0 || got != 1 || c == null) break;
+                    INetwork n = null;
+                    try
+                    {
+                        if (!want.Contains(c.GetAdapterId())) continue;
+                        n = c.GetNetwork();
+                        int next = n.GetCategory();
+                        if (next == 0)
+                        {
+                            string id = null;
+                            try { Guid g = n.GetNetworkId(); if (g != Guid.Empty) id = g.ToString("D"); } catch { }
+                            if (id != null && ok.Contains(id)) next = 1;   // вы разрешили пульт в этой сети — как частная
+                            else if (id == null) unnamed = true;
+                            else if (!open.Contains(id)) open.Add(id);
+                        }
+                        int now = Stricter(cat, next);
+                        if (now != cat) { cat = now; name = null; try { name = n.GetName(); } catch { } }
+                    }
+                    finally { Shell.Release(n); Shell.Release(c); }
+                }
+            }
+            catch { }
+            finally { Shell.Release(list); Shell.Release(nlm); }
+            if (cat == 0 && !unnamed && open.Count > 0) ids = string.Join(",", open);
+            return cat;
+        }
+
+        // Служба списка сетей Windows (netlistmgr.h). Методы — строго в порядке таблицы, до последнего нужного
+        [ComImport, Guid("DCB00C01-570F-4A9B-8D69-199FDBA5723B")]
+        class NetworkListManagerClass { }
+
+        [ComImport, Guid("DCB00000-570F-4A9B-8D69-199FDBA5723B"), InterfaceType(ComInterfaceType.InterfaceIsDual)]
+        interface INetworkListManager
+        {
+            [return: MarshalAs(UnmanagedType.IUnknown)] object GetNetworks(int flags);
+            [return: MarshalAs(UnmanagedType.IUnknown)] object GetNetwork(Guid id);
+            IEnumNetworkConnections GetNetworkConnections();
+        }
+
+        [ComImport, Guid("DCB00006-570F-4A9B-8D69-199FDBA5723B"), InterfaceType(ComInterfaceType.InterfaceIsDual)]
+        interface IEnumNetworkConnections
+        {
+            [return: MarshalAs(UnmanagedType.IUnknown)] object NewEnum();   // _NewEnum: не нужен, но занимает место в таблице
+            [PreserveSig] int Next(int count, out INetworkConnection item, out int fetched);
+        }
+
+        [ComImport, Guid("DCB00005-570F-4A9B-8D69-199FDBA5723B"), InterfaceType(ComInterfaceType.InterfaceIsDual)]
+        interface INetworkConnection
+        {
+            INetwork GetNetwork();
+            short IsConnectedToInternet();
+            short IsConnected();
+            int GetConnectivity();
+            Guid GetConnectionId();
+            Guid GetAdapterId();
+        }
+
+        [ComImport, Guid("DCB00002-570F-4A9B-8D69-199FDBA5723B"), InterfaceType(ComInterfaceType.InterfaceIsDual)]
+        interface INetwork
+        {
+            [return: MarshalAs(UnmanagedType.BStr)] string GetName();
+            void SetName([MarshalAs(UnmanagedType.BStr)] string name);
+            [return: MarshalAs(UnmanagedType.BStr)] string GetDescription();
+            void SetDescription([MarshalAs(UnmanagedType.BStr)] string text);
+            Guid GetNetworkId();
+            int GetDomainType();
+            [return: MarshalAs(UnmanagedType.IUnknown)] object GetNetworkConnections();
+            void GetTimeCreatedAndConnected(out uint createdLow, out uint createdHigh, out uint connectedLow, out uint connectedHigh);
+            short IsConnectedToInternet();
+            short IsConnected();
+            int GetConnectivity();
+            int GetCategory();
         }
 
         public static string Url()
@@ -75,24 +378,82 @@ namespace Kapsula
             return ip == null ? null : "http://" + ip + ":" + Port + "/?k=" + Token;
         }
 
+        // Запуск без вопросов — при запуске kapsula.txt: в общественной сети, которую вы не разрешали, пульт просто не стартует
         public static void Start(IslandWindow w)
+        {
+            island = w;
+            if (listener != null) return;
+            string name, ids;
+            Open(w, NetBlock(out name, out ids));
+        }
+
+        // Включение по действию человека (переключатель в настройках): в общественной сети, которую вы ещё не разрешали, —
+        // сначала вопрос (AllowNet) над окном owner. false — вы ответили «Нет»: почему пульт не включился, говорить уже не нужно
+        public static bool Enable(IslandWindow w, Window owner)
+        {
+            island = w;
+            if (listener != null) return true;
+            string name, ids;
+            string net = NetBlock(out name, out ids);
+            if (net != null && ids != null)
+            {
+                if (!AllowNet(owner, name, ids)) { Open(w, net); return false; }
+                net = null;
+            }
+            Open(w, net);
+            return true;
+        }
+
+        // Запуск, когда сеть уже проверена: net — почему в этой сети нельзя (NetBlock), null — можно
+        static void Open(IslandWindow w, string net)
         {
             island = w;
             if (listener != null) return;
             int port = Port, p;
             if (int.TryParse(Environment.GetEnvironmentVariable("KAPSULA_PHONE_PORT"), out p) && p > 0) port = p;   // проверки рядом с вашей Kapsula
+            // в общественной сети (кафе, гостиница), которую вы не разрешали, пульт не включается: телефон с ним — любой
+            // посетитель. Tick проверит снова и включит пульт, когда Windows сочтёт сеть частной
+            if (net != null) { Error = net; netOff = true; return; }
+            netOff = false;
+            lastUse = Environment.TickCount;
             try
             {
                 listener = new TcpListener(IPAddress.Any, port);
                 listener.Start();
                 var t = new Thread(Loop) { IsBackground = true, Name = "Phone" };
                 t.Start();
+                Error = null;
             }
-            catch (Exception ex) { listener = null; Store.LogError("Телефон: сервер", ex); }
+            catch (Exception ex) { listener = null; Error = StartError("порт", port, ex); Store.LogError("Телефон: сервер", ex); }
+        }
+
+        // Почему пульт не запустился (StartError) — карточка вместо QR-кода; null — запустился или ещё не запускали
+        public static string Error;
+
+        // Почему сервер для телефона (пульт или камера) не запустился и что делать — текст карточки вместо QR-кода.
+        // step — на каком шаге упало: «порт», «сертификат», «общая память» (память кадров камеры) или «сервер»
+        public static string StartError(string step, int port, Exception ex)
+        {
+            var se = ex as SocketException;
+            if (se != null && se.SocketErrorCode == SocketError.AddressAlreadyInUse)
+                return "Порт " + port + " занят другой программой. Закройте её или перезагрузите компьютер и попробуйте ещё раз.";
+            if (se != null)
+                return "Windows не дала открыть порт " + port + ": он занят или зарезервирован системой. Перезагрузите компьютер и попробуйте ещё раз.";
+            // «Отказано в доступе» при открытии памяти кадров: её создала программа с другими правами (например, kapsula.txt
+            // от имени администратора), а держит открытой драйвер камеры в чужой программе. Кто именно — не узнать; помогает
+            // закрыть программы с камерой
+            if (step == "общая память" && ex is UnauthorizedAccessException)
+                return "Память кадров камеры занята — закройте Discord, Zoom, OBS и попробуйте ещё раз.";
+            if (step == "общая память")
+                return "Не удалось открыть память кадров камеры. Закройте Discord, Zoom, OBS и попробуйте ещё раз.";
+            if (step == "сертификат")
+                return "Не удалось создать сертификат для защищённой связи с телефоном. Попробуйте ещё раз.";
+            return "Не удалось запустить сервер для телефона. Попробуйте ещё раз.";
         }
 
         public static void Stop()
         {
+            netOff = false;   // выключили — сами не включаемся, даже когда сеть станет частной
             try { if (listener != null) listener.Stop(); } catch { }
             listener = null;
         }
@@ -105,12 +466,18 @@ namespace Kapsula
                 TcpClient c;
                 try { c = l.AcceptTcpClient(); } catch { return; }
                 // только домашняя сеть и сам компьютер
-                var ep = c.Client.RemoteEndPoint as IPEndPoint;
-                byte[] b = ep == null ? new byte[4] : ep.Address.MapToIPv4().GetAddressBytes();
-                bool lan = b[0] == 127 || b[0] == 10 || b[0] == 192 && b[1] == 168 || b[0] == 172 && b[1] >= 16 && b[1] <= 31;
-                if (!lan) { c.Close(); continue; }
+                if (!FromLan(c.Client.RemoteEndPoint)) { c.Close(); continue; }
                 ThreadPool.QueueUserWorkItem(delegate { Serve(c); });
             }
+        }
+
+        // Подключение из домашней сети или с самого компьютера: 127.x, 10.x, 192.168.x, 172.16–31.x. Адрес IPv6 вида
+        // ::ffff:192.168.1.5 — тот же IPv4. Так пускают и пульт, и камера (PhoneCam.Loop); адреса нет — чужой
+        public static bool FromLan(EndPoint remote)
+        {
+            var ep = remote as IPEndPoint;
+            byte[] b = ep == null ? new byte[4] : ep.Address.MapToIPv4().GetAddressBytes();
+            return b[0] == 127 || b[0] == 10 || b[0] == 192 && b[1] == 168 || b[0] == 172 && b[1] >= 16 && b[1] <= 31;
         }
 
         static void Serve(TcpClient c)
@@ -135,6 +502,7 @@ namespace Kapsula
                 }
                 string key;
                 if (!args.TryGetValue("k", out key) || key != Token) { Send(s, 403, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes("Нет доступа: откройте страницу по QR-коду из kapsula.txt")); return; }
+                lastUse = Environment.TickCount;   // пульт в деле: страница на телефоне спрашивает /stats каждые 2,5 секунды
                 if (path == "/") { Send(s, 200, "text/html; charset=utf-8", Encoding.UTF8.GetBytes(Page())); var iw = island; if (iw != null) iw.Dispatcher.BeginInvoke(new Action(iw.HideQrInIsland)); return; }
                 if (path == "/stats") { Send(s, 200, "application/json", Encoding.UTF8.GetBytes(Stats())); return; }
                 if (path == "/file")
@@ -319,7 +687,7 @@ namespace Kapsula
         static string Page()
         {
             return @"<!doctype html><html lang=ru><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1,user-scalable=no'>
-<title>Kapsula</title><style>
+<title>kapsula.txt</title><style>
 :root{color-scheme:dark}*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 body{margin:0;background:#0b0b0d;color:#f2f2f5;font:15px system-ui,-apple-system,Segoe UI,sans-serif;padding:14px 16px 40px}
 h1{font-size:20px;margin:6px 0 2px}.sub{color:#8a8a93;font-size:13px;margin-bottom:14px}
@@ -344,7 +712,7 @@ h1,.sub{padding-right:64px}
 @keyframes bob{to{transform:translateY(-4px)}}@keyframes br{50%{transform:scaleY(.93)}}@keyframes hop{40%{transform:translateY(-12px) scaleY(1.06)}}
 </style></head><body>
 <div id=petbox onclick=petTap() title='Погладить'><span id=petsvg></span><b id=petmk></b></div>
-<h1>Kapsula</h1><div class=sub>Пульт для компьютера · только в вашей сети</div>
+<h1>kapsula.txt</h1><div class=sub>Пульт для компьютера · только в вашей сети</div>
 <div class=tabs id=tabs><b data-s=music class=on>Музыка</b><b data-s=pad>Курсор</b><b data-s=keys>Текст</b><b data-s=slides>Слайды</b><b data-s=files>Файлы</b><b data-s=pc>Компьютер</b></div>
 <div class='sec on' id=music><div class=card><div class=track id=track>—</div>
 <div class=row><button onclick=d('prev')>⏮</button><button class=big onclick=d('play')>⏯</button><button onclick=d('next')>⏭</button></div></div>
@@ -411,25 +779,42 @@ poll();setInterval(poll,2500);
             ShowQr(w, shared.Count == 0 ? "Папки передать нельзя — только файлы" : null);
         }
 
-        // Окошко с QR-кодом. Если пульт выключен — предлагаем включить.
+        // Окошко с QR-кодом. Если пульт выключен — предлагаем включить. Включён, но сервер не запущен (не запустился или
+        // выключился сам после 20 минут без дела) — запускаем снова, а не вышло — вместо QR-кода причина: по коду телефон
+        // открыл бы мёртвую ссылку. В общественной сети, которую вы ещё не разрешали, — сначала вопрос (AllowNet)
         public static void ShowQr(IslandWindow w, string note)
         {
+            string name, ids;
+            string net = NetBlock(out name, out ids);
+            if (Running && net != null) Stop();   // сеть стала общественной после последней проверки (Tick)
             if (!Running)
             {
-                if (MessageBox.Show("Включить пульт с телефона?\n\nKapsula откроет страницу только для устройств в вашей домашней сети и только по секретной ссылке из QR-кода. Windows может спросить разрешение для брандмауэра — разрешите доступ в частных сетях.\n\nВыключить можно в настройках → «Телефон».", "kapsula.txt", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
-                Store.Set("phoneRemote", "1");
-                Start(w);
+                if (Store.Get("phoneRemote") != "1")
+                {
+                    if (MessageBox.Show("Включить пульт с телефона?\n\nkapsula.txt откроет страницу только для устройств в вашей домашней сети и только по секретной ссылке из QR-кода. В сети, которую Windows считает общественной, пульт включается только с вашего разрешения, а через 20 минут без дела выключается сам. Windows может спросить разрешение для брандмауэра — разрешите доступ в частных сетях.\n\nВыключить можно в настройках → «Телефон».", "kapsula.txt", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+                    Store.Set("phoneRemote", "1");
+                }
+                // «Нет» — пульт не включаем и QR-кода не показываем: вы только что сами так решили
+                if (net != null && ids != null)
+                {
+                    if (!AllowNet(null, name, ids)) { Open(w, net); return; }
+                    net = null;
+                }
+                Open(w, net);
+                if (!Running) { w.ShowQrInIsland(null, "Пульт с телефона не запустился", new string[] { Error ?? StartError("сервер", Port, null) }); return; }
             }
+            lastUse = Environment.TickCount;   // показали код — двадцать минут считаются заново
             string url = Url();
             if (url == null) { MessageBox.Show("Компьютер не подключён к домашней сети — телефону не к чему подключиться.", "kapsula.txt"); return; }
-            var lines = new List<string> { "Телефон — в той же сети Wi-Fi. Ссылка секретная — не пересылайте её; новую можно получить в настройках → «Телефон»." };
+            var lines = new List<string> { "Телефон — в той же сети Wi-Fi. Ссылка секретная — не пересылайте её; новую можно получить в настройках → «Телефон».", "Через 20 минут без дела пульт выключится сам — тогда покажите QR-код ещё раз." };
             lock (shared) if (shared.Count > 0) lines.Add("Файлов к передаче: " + shared.Count + " — вкладка «Файлы» на телефоне.");
             if (note != null) lines.Add(note);
             island = w;
+            qrShown = url;
             w.ShowQrInIsland(url, "Пульт с телефона", lines.ToArray());
         }
 
-        public static void NewToken() { Store.Set("phoneToken", ""); string t = Token; }
+        public static void NewToken() { Renew(KeyName); }
     }
 
     // ---- QR-код: байтовый режим, уровень коррекции L, версии 1–6 (до 134 байт — для ссылки хватает)

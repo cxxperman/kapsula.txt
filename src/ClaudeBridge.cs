@@ -698,7 +698,10 @@ namespace Kapsula
         }
 
         // ---------------------------------------------------------------- настройки Claude Code
+        // Значение ставит только tests.ps1 через отражение, поэтому сборщик считает, что полю ничего не присваивается (CS0649)
+#pragma warning disable 649
         public static string SettingsOverride;   // для проверок: другой файл вместо настоящих настроек Claude Code
+#pragma warning restore 649
         public static string SettingsPath { get { return SettingsOverride ?? System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), @".claude\settings.json"); } }
 
         public static bool ClaudeCodeFound { get { return System.IO.Directory.Exists(System.IO.Path.GetDirectoryName(SettingsPath)); } }

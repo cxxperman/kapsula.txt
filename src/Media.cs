@@ -193,6 +193,7 @@ namespace Kapsula
             GlobalSystemMediaTransportControlsSessionManager mgr = null;
             string lastKey = null, lastAlbum = ""; byte[] cover = null; int coverTries = 0;
             int keyAt = 0; string staleSig = null, coverSig = null; bool onlineTried = false;
+            bool coverCarried = false;   // обложка осталась от прошлого трека того же альбома, своей плеер ещё не дал (CoverWanted)
             string sentSig = null;
             while (!stop)
             {
@@ -244,7 +245,8 @@ namespace Kapsula
                             {
                                 // новый трек: обложку прошлого запоминаем, чтобы не принять её за новую.
                                 // У следующего трека того же альбома картинка та же — её оставляем, иначе она пропадала бы на 6 секунд
-                                if (album.Length == 0 || album != lastAlbum || cover == null)
+                                coverCarried = !(album.Length == 0 || album != lastAlbum || cover == null);
+                                if (!coverCarried)
                                 {
                                     staleSig = cover != null ? CoverSig(cover) : staleSig;
                                     cover = null; coverSig = null;
@@ -253,11 +255,7 @@ namespace Kapsula
                             }
                             lastAlbum = album;
                             int age = unchecked(nowT - keyAt);
-                            // Плееры часто отдают обложку с опозданием или сначала старую: первые 10 секунд перечитываем её
-                            // каждую секунду, потом, пока её нет, — раз в 5 секунд ещё две минуты
-                            // некоторые плееры (Cider и другие на веб-движке) меняют картинку позже названия, порой через 10–20 секунд,
-                            // поэтому и дальше раз в 3 секунды сверяем: если плеер отдал другую картинку — берём её
-                            bool want = age < 10000 || coverTries % 3 == 0;
+                            bool want = CoverWanted(age, coverTries, cover != null, coverCarried);
                             coverTries++;
                             bool playerThumb = false;   // плеер дал свою картинку (пусть пока и прежнюю) — в интернете не ищем
                             if (want && p.Thumbnail != null)
@@ -266,7 +264,7 @@ namespace Kapsula
                                 string cs = c == null ? null : CoverSig(c);
                                 playerThumb = c != null;
                                 // та же картинка — оставляем прежний массив, чтобы остров не перерисовывал обложку зря
-                                if (c != null && !(age < 6000 && cs == staleSig) && cs != coverSig) { cover = c; coverSig = cs; }
+                                if (c != null && !(age < 6000 && cs == staleSig) && cs != coverSig) { cover = c; coverSig = cs; coverCarried = false; }
                             }
                             // плеер так и не дал обложку — ищем её по названию и исполнителю
                             if (cover == null && want && !playerThumb && age > 4000 && !onlineTried && info.Artist.Length > 0)
@@ -295,6 +293,22 @@ namespace Kapsula
                 int fastLeft = unchecked(fastUntil - Environment.TickCount);
                 kick.WaitOne(fastLeft > 0 && fastLeft <= 3000 ? 120 : 1000);
             }
+        }
+
+        // Перечитывать ли обложку у плеера на этом шаге опроса (обычно раз в секунду). age — мс с начала трека, tries — номер шага,
+        // carried — картинка осталась от прошлого трека того же альбома, а другую плеер пока не дал.
+        // Плееры часто отдают обложку с опозданием или сначала старую: первые 10 секунд — каждую секунду. Некоторые
+        // (Cider и другие на веб-движке) меняют картинку позже названия, порой через 10–20 секунд, поэтому дальше раз
+        // в 3 секунды сверяем до конца первой минуты, а пока обложки нет совсем — до двух минут. Потом картинку не трогаем
+        // до следующего трека: иначе под музыку часами читали бы её целиком и считали MD5 каждые 3 секунды. Кроме картинки
+        // прошлого трека: у сборника бывает своя картинка у каждой песни, и плеер присылает её когда придётся — такую
+        // сверяем до конца трека, но раз в 15 секунд
+        public static bool CoverWanted(int age, int tries, bool hasCover, bool carried)
+        {
+            if (age < 10000) return true;
+            if (tries % 3 != 0) return false;
+            if (age < 60000 || !hasCover && age < 120000) return true;
+            return carried && tries % 15 == 0;
         }
 
         static readonly Dictionary<string, byte[]> onlineCovers = new Dictionary<string, byte[]>();

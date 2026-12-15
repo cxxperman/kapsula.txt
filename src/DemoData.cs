@@ -77,7 +77,7 @@ namespace Kapsula
             clips.Add(new ClipItem { Text = "https://github.com/cxxperman/kapsula.txt", Source = "Браузер", At = now.AddMinutes(-9) });
             clips.Add(new ClipItem { Text = "#F08A4B", Source = "Пипетка", At = now.AddMinutes(-16) });
             clips.Add(new ClipItem { Text = "var pet = new PetView(2.6, Ink);", Source = "Редактор кода", At = now.AddMinutes(-34) });
-            clips.Add(new ClipItem { Text = DemoText, Source = "Kapsula", At = now.AddHours(-2), Pinned = true });
+            clips.Add(new ClipItem { Text = DemoText, Source = "kapsula.txt", At = now.AddHours(-2), Pinned = true });
             weather = DemoWeather();
             if (weatherGrid != null) RenderWeather();   // вкладка уже построена с пустой погодой
             RenderClips();   // список уже построен пустым — перерисовать
@@ -130,12 +130,32 @@ namespace Kapsula
                 c.Bt.Add(new BtDevice { Name = "🎧 Pixel Buds", Connected = true });
                 c.Bt.Add(new BtDevice { Name = "JBL", Connected = false });
                 c.BtBattery[c.Bt[0].Name] = 5;   // почти сели
+                c.Gadgets.Add(new BtBattery.Device { Name = "M", Kind = "mouse", Battery = 15, Connected = true });
                 return c;
             }
             c.Bt.Add(new BtDevice { Name = DemoLong ? "Наушники Sony WH-1000XM5 (второй комплект, гостиная)" : "Наушники", Connected = true });
             c.Bt.Add(new BtDevice { Name = DemoLong ? "Портативная колонка JBL Charge 5 на кухне у окна" : "Колонка на кухне", Connected = false });
             c.BtBattery[c.Bt[0].Name] = 80;
+            // геймпад по Bluetooth LE: подключён, сообщает заряд
+            c.Gadgets.Add(new BtBattery.Device { Name = DemoLong ? "Беспроводной геймпад Xbox из гостиной (второй комплект)" : "Геймпад", Kind = "gamepad", Battery = 60, Connected = true });
             return c;
+        }
+
+        // Микшер на «Главной»: выдуманные программы со звуком (номера процессов — не настоящие, их никто не читает)
+        static List<AppSound> DemoMixer()
+        {
+            var l = new List<AppSound>();
+            if (DemoEmpty) return l;   // ни одна программа не выводит звук
+            if (DemoEdge)
+            {
+                l.Add(new AppSound { Pid = 1, Process = "A", Volume = 0, Muted = false });
+                l.Add(new AppSound { Pid = 2, Process = "🎮 Игра", Volume = 1, Muted = true, Peak = 0.5 });
+                return l;
+            }
+            l.Add(new AppSound { Pid = 1, Process = "Discord", Volume = 0.8, Muted = false, Peak = 0.3 });
+            l.Add(new AppSound { Pid = 2, Process = DemoLong ? "Очень длинное название игры с подзаголовком — издание года" : "Игра", Volume = 0.45, Muted = false, Peak = 0.6 });
+            l.Add(new AppSound { Pid = 3, Process = "Браузер", Volume = 1, Muted = true });
+            return l;
         }
 
         static List<WifiNet> DemoWifi()

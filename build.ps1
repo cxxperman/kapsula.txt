@@ -1,6 +1,7 @@
 ﻿# Собирает Kapsula.exe встроенным в Windows компилятором C#. Ничего не скачивает: библиотеки WebView2 лежат в lib\webview2.
 # Номер версии берётся из файла version.txt; -Version и -Out нужны только для проверок.
-param([string]$Version, [string]$Out)
+# -Strict (так собирают GitHub Actions): любое предупреждение сборщика — ошибка. Без него предупреждения печатаются, но exe собирается.
+param([string]$Version, [string]$Out, [switch]$Strict)
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 if (-not $Version) { $Version = (Get-Content "$here\version.txt" -Raw).Trim() }
@@ -53,7 +54,9 @@ $refs = @(
     "$here\lib\webview2\Microsoft.Web.WebView2.Wpf.dll"
 )
 
-$args2 = @('/nologo', '/target:winexe', '/platform:x64', '/unsafe', '/optimize+', '/utf8output', '/codepage:65001', "/out:$Out")
+$strictArgs = @(); if ($Strict) { $strictArgs = @('/warnaserror+') }
+
+$args2 = @('/nologo', '/target:winexe', '/platform:x64', '/unsafe', '/optimize+', '/utf8output', '/codepage:65001', "/out:$Out") + $strictArgs
 $args2 += $refs | ForEach-Object { "/r:$_" }
 # Исходники лежат в папке src: по файлу на крупную часть приложения
 $args2 += (Get-ChildItem "$here\src\*.cs" | ForEach-Object { $_.FullName })
@@ -62,6 +65,8 @@ $args2 += $verFile
 # Плагин для Millennium лежит внутри exe: Kapsula сама кладёт его в папку Steam по кнопке «Подключить»
 # Значок файла программы — зверёк (assets\kapsula.ico собран из того же рисунка, что и в интерфейсе)
 if (Test-Path "$here\assets\kapsula.ico") { $args2 += "/win32icon:$here\assets\kapsula.ico" }
+# Свой манифест вместо пустого стандартного: Windows 10 и 11 в supportedOS, иначе Windows выдаёт себя программе за Windows 8
+$args2 += "/win32manifest:$here\assets\kapsula.manifest"
 $args2 += "/resource:$here\integrations\millennium\kapsula\plugin.json,Kapsula.millennium.plugin.json"
 $args2 += "/resource:$here\integrations\millennium\kapsula\.millennium\Dist\index.js,Kapsula.millennium.index.js"
 
@@ -71,7 +76,7 @@ foreach ($n in "Microsoft.Web.WebView2.Core.dll", "Microsoft.Web.WebView2.Wpf.dl
 # Драйвер камеры «Kapsula Camera» — отдельная библиотека для любых программ (64 и 32 бита); лежит внутри exe
 $camDir = Join-Path ([IO.Path]::GetTempPath()) "KapsulaCam_$PID"; New-Item -ItemType Directory -Force $camDir | Out-Null
 $camOut = Join-Path $camDir "KapsulaCam.dll"   # имя файла = имя сборки, иначе Windows не загрузит драйвер
-& $csc /nologo /target:library /platform:anycpu /unsafe /optimize+ /codepage:65001 /utf8output "/out:$camOut" "$here\cam\KapsulaCam.cs"
+& $csc /nologo /target:library /platform:anycpu /unsafe /optimize+ /codepage:65001 /utf8output $strictArgs "/out:$camOut" "$here\cam\KapsulaCam.cs"
 if ($LASTEXITCODE -ne 0) { throw "Драйвер камеры не собрался" }
 $args2 += "/resource:$camOut,Kapsula.camera.KapsulaCam.dll"
 # версия драйвера — по его исходнику: сборщик каждый раз выдаёт немного другой файл, а переустанавливать драйвер зря не нужно

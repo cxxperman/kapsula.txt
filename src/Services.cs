@@ -47,40 +47,297 @@ namespace Kapsula
             catch { }
         }
 
+        // Настройки читают и пишут разные потоки: окно, погода (пул потоков), сервер Claude Code. Поэтому словарь и файл —
+        // под одним замком: без него одновременная запись портит словарь, а перебор при записи падает
+        static readonly object sync = new object();
+
+        public static string SettingsPath { get { return System.IO.Path.Combine(Dir, "settings.txt"); } }
+
         public static void Load()
         {
             Rescue082();
             try
             {
                 System.IO.Directory.CreateDirectory(Dir);
-                string f = System.IO.Path.Combine(Dir, "settings.txt");
-                if (!System.IO.File.Exists(f)) { Fresh = true; return; }
-                foreach (string line in System.IO.File.ReadAllLines(f, Encoding.UTF8))
+                string f = SettingsPath;
+                lock (sync)
                 {
-                    int i = line.IndexOf('=');
-                    if (i > 0) data[line.Substring(0, i)] = line.Substring(i + 1);
+                    // файла настроек нет и подмена не обрывалась (Read) — первый запуск или настройки сбросили, удалив файл
+                    if (!System.IO.File.Exists(f) && !Interrupted(f)) { Fresh = true; return; }
+                    foreach (var kv in Read(f)) data[kv.Key] = kv.Value;
+                    // Файл настроек цел, а рядом остался .tmp: запасная запись (WriteSafe) прошла, а убрать временный не дали.
+                    // Убираем сейчас — иначе вместе с .bak он выглядит оборванной подменой (Interrupted), и файл, удалённый
+                    // потом нарочно (сброс настроек), вернулся бы из копии
+                    if (System.IO.File.Exists(f + ".tmp") && Usable(f) != null) { try { System.IO.File.Delete(f + ".tmp"); } catch { } }
                 }
             }
             catch { }
         }
 
-        public static string Get(string key) { string v; return data.TryGetValue(key, out v) ? v : ""; }
+        // Настройки из файла. Файл пуст или испорчен (выключили свет во время записи) — из прежней копии рядом (.bak, её
+        // оставляет WriteSafe). Файла нет — из копии, только если подмену файла оборвали (Interrupted). Иначе файл удалили
+        // нарочно: так сбрасывают настройки, и прежние из копии не возвращаются
+        public static Dictionary<string, string> Read(string file)
+        {
+            var d = new Dictionary<string, string>();
+            string text = Usable(file);
+            if (text == null && (System.IO.File.Exists(file) || Interrupted(file))) text = Usable(file + ".bak");
+            if (text == null) return d;
+            foreach (string line in text.Replace("\r\n", "\n").Split('\n'))
+            {
+                int i = line.IndexOf('=');
+                if (i > 0) d[line.Substring(0, i)] = line.Substring(i + 1);
+            }
+            return d;
+        }
+
+        // Процесс убили посреди подмены файла (WriteSafe): сам файл уже стал копией .bak, а новый ещё лежит рядом как .tmp.
+        // Так же читаются и заметки (IslandWindow.LoadNoteDoc)
+        public static bool Interrupted(string file)
+        {
+            return System.IO.File.Exists(file + ".tmp") && System.IO.File.Exists(file + ".bak");
+        }
+
+        // Текст файла, если им можно пользоваться: файл есть, в нём что-то кроме пробелов и нет нулей (после отключения
+        // питания файл бывает нужной длины, но из одних нулей). Иначе null. Файл открывается, даже если его держат
+        // другие (антивирус, резервное копирование, запись в нём же); занят совсем — ещё две попытки через 100 мс, и
+        // только потом null: иначе короткая занятость выглядела бы испорченным файлом, и следующая запись затёрла бы
+        // настройки прежней копией или пустыми
+        static string Usable(string path)
+        {
+            for (int attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    if (!System.IO.File.Exists(path)) return null;
+                    string text;
+                    using (var fs = new System.IO.FileStream(path, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete))
+                    using (var sr = new System.IO.StreamReader(fs, Encoding.UTF8, true))
+                        text = sr.ReadToEnd();
+                    return text.Trim().Length == 0 || text.IndexOf('\0') >= 0 ? null : text;
+                }
+                catch (System.IO.FileNotFoundException) { return null; }
+                catch (System.IO.DirectoryNotFoundException) { return null; }
+                catch (System.IO.IOException) { if (attempt >= 3) return null; Thread.Sleep(100); }
+                catch { return null; }
+            }
+        }
+
+        // Строки файла настроек: «ключ=значение», перевод строки в значении — пробелом. Нули вырезаются: файл с нулём
+        // Usable считает испорченным (питание отключили посреди записи), и текст с нулём, вставленный в задачу или
+        // заметку, после двух записей попал бы и в файл, и в копию .bak — все настройки сбросились бы
+        public static string Format(Dictionary<string, string> d)
+        {
+            var sb = new StringBuilder();
+            foreach (var kv in d) sb.Append(kv.Key.Replace("\0", "")).Append('=').Append(kv.Value.Replace("\0", "").Replace("\r", " ").Replace("\n", " ")).Append("\r\n");
+            return sb.ToString();
+        }
+
+        public static string Get(string key) { lock (sync) { string v; return data.TryGetValue(key, out v) ? v : ""; } }
 
         public static void Set(string key, string value)
         {
-            data[key] = value ?? "";
+            value = value ?? "";
+            lock (sync)
+            {
+                // то же самое значение — файл не переписываем (нет ключа — для Get это то же, что пустое значение)
+                string old;
+                if (data.TryGetValue(key, out old) ? old == value : value.Length == 0) return;
+                data[key] = value;
+                try { WriteSafe(SettingsPath, Encoding.UTF8.GetBytes(Format(data))); }
+                catch { }
+            }
+        }
+
+        // Запись файла целиком так, чтобы обрыв посреди записи не оставил его пустым или обрезанным: сначала во временный
+        // файл рядом (.tmp), потом подмена (File.Replace), прежний файл остаётся копией .bak. Подменить не вышло (только что
+        // записанный .tmp или сам файл держит антивирус или программа резервного копирования) — ещё две попытки через 50 и
+        // 150 мс, потом запасной путь: обычная запись поверх. Не вышла и она, а файл на месте — временный убирается: рядом
+        // с .bak он выглядел бы оборванной подменой (Interrupted), и файл, удалённый потом нарочно (сброс настроек), вернулся
+        // бы из копии. Файла нет — .tmp остаётся: тогда подмену и правда оборвали посередине, и настройки читаются из копии
+        public static void WriteSafe(string path, byte[] bytes)
+        {
+            string tmp = path + ".tmp";
+            System.IO.File.WriteAllBytes(tmp, bytes);
+            foreach (int wait in new int[] { 0, 50, 150 })
+            {
+                if (wait > 0) Thread.Sleep(wait);
+                try
+                {
+                    if (System.IO.File.Exists(path)) System.IO.File.Replace(tmp, path, path + ".bak", true);
+                    else System.IO.File.Move(tmp, path);   // файла ещё нет (или прошлая попытка успела убрать его в .bak) — подменять нечего
+                    return;
+                }
+                catch { }
+            }
+            try { System.IO.File.WriteAllBytes(path, bytes); }
+            catch
+            {
+                if (System.IO.File.Exists(path)) DropTmp(tmp);
+                throw;
+            }
+            DropTmp(tmp);
+        }
+
+        // Временный файл после запасной записи — прочь. Его тоже может держать антивирус: ещё две попытки через 50 и 150 мс.
+        // Не вышло и так — его уберёт следующее чтение целого файла (Load у настроек, LoadNoteDoc у заметок)
+        static void DropTmp(string tmp)
+        {
+            foreach (int wait in new int[] { 0, 50, 150 })
+            {
+                if (wait > 0) Thread.Sleep(wait);
+                try { System.IO.File.Delete(tmp); return; }
+                catch { }
+            }
+        }
+
+        // ---- Журнал ошибок (error.log). Пишут все потоки, поэтому запись — под замком. Больше 512 КБ — журнал становится
+        // error.old.log (прежний такой удаляется) и начинается заново. Одна и та же ошибка (место, тип, текст) в течение
+        // часа пишется один раз, остальные только считаются (Entry). Сбой связи — одной строкой без стека (Brief)
+        static readonly object logGate = new object();
+        static readonly Dictionary<string, int[]> logSeen = new Dictionary<string, int[]>();
+        const int LogLimit = 512 * 1024;
+        public const int LogRepeatMs = 60 * 60 * 1000;
+
+        public static string LogPath { get { return System.IO.Path.Combine(Dir, "error.log"); } }
+        public static string OldLogPath { get { return System.IO.Path.Combine(Dir, "error.old.log"); } }
+
+        public static void LogError(string where, Exception ex)
+        {
+            if (ex == null) return;
             try
             {
-                var sb = new StringBuilder();
-                foreach (var kv in data) sb.Append(kv.Key).Append('=').Append(kv.Value.Replace("\r", " ").Replace("\n", " ")).Append("\r\n");
-                System.IO.File.WriteAllText(System.IO.Path.Combine(Dir, "settings.txt"), sb.ToString(), Encoding.UTF8);
+                lock (logGate)
+                {
+                    if (logSeen.Count > 300) logSeen.Clear();   // разных ошибок за сеанс столько не бывает — не копим без конца
+                    string text = Entry(logSeen, where, ex, Environment.TickCount);
+                    if (text != null) LogAppend(text);
+                }
             }
             catch { }
         }
 
-        public static void LogError(string where, Exception ex)
+        // Обычное событие, а не ошибка (например, автозапуск перевели на новую версию): одной строкой «[сведения]»
+        public static void LogNote(string where, string text)
         {
-            try { System.IO.File.AppendAllText(System.IO.Path.Combine(Dir, "error.log"), DateTime.Now + " [" + where + "] " + ex + "\r\n"); } catch { }
+            try { lock (logGate) LogAppend("[сведения] " + where + ": " + text); } catch { }
+        }
+
+        static void LogAppend(string text)
+        {
+            // Смена журнала не вышла (error.log держит антивирус или просмотрщик) — запись всё равно дописывается в конец:
+            // журнал побудет чуть больше предела, зато ничего не теряется
+            try
+            {
+                var fi = new System.IO.FileInfo(LogPath);
+                if (fi.Exists && fi.Length > LogLimit)
+                {
+                    if (System.IO.File.Exists(OldLogPath)) System.IO.File.Delete(OldLogPath);
+                    System.IO.File.Move(LogPath, OldLogPath);
+                }
+            }
+            catch { }
+            // дата — в одном виде при любых настройках Windows: по ней сообщение об ошибке делит журнал на записи (LastEntries)
+            System.IO.File.AppendAllText(LogPath, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) + " " + text + "\r\n");
+        }
+
+        // Что записать об ошибке (без даты): «[место] …». null — та же ошибка (место, тип, текст) уже записана меньше часа
+        // назад: она только считается. Первая запись — полностью, со стеком (сбой связи — одной строкой); повтор через час —
+        // одной строкой со счётчиком пропущенных. seen: ключ ошибки → { когда записана (TickCount), сколько раз пропущена }
+        public static string Entry(Dictionary<string, int[]> seen, string where, Exception ex, int now)
+        {
+            string key = where + "|" + ex.GetType().FullName + "|" + ex.Message;
+            int[] s;
+            if (seen.TryGetValue(key, out s))
+            {
+                if (unchecked(now - s[0]) < LogRepeatMs) { s[1]++; return null; }
+                string line = "[" + where + "] " + Line(ex) + (s[1] > 0 ? " · повторов с прошлой записи: " + s[1] : "");
+                s[0] = now; s[1] = 0;
+                return line;
+            }
+            seen[key] = new int[] { now, 0 };
+            return "[" + where + "] " + (Brief(ex) ? Line(ex) : ex.ToString());
+        }
+
+        // Сбой связи, а не ошибка программы: имя не нашлось, соединиться не вышло, время вышло, соединение оборвалось.
+        // Такое пишется одной строкой. Отказ TLS (SecureChannelFailure) и испорченный ответ — полностью: они подсказывают,
+        // что в сеть кто-то вмешивается (страница входа Wi-Fi, прокси, проверка HTTPS антивирусом)
+        public static bool Brief(Exception ex)
+        {
+            var web = ex as System.Net.WebException;
+            if (web == null) return false;
+            switch (web.Status)
+            {
+                case System.Net.WebExceptionStatus.NameResolutionFailure:
+                case System.Net.WebExceptionStatus.ConnectFailure:
+                case System.Net.WebExceptionStatus.Timeout:
+                case System.Net.WebExceptionStatus.ConnectionClosed:
+                    return true;
+            }
+            return false;
+        }
+
+        // Ошибка одной строкой: сбой связи — «нет связи (статус): текст», остальное — «тип: текст»
+        public static string Line(Exception ex)
+        {
+            string msg = (ex.Message ?? "").Replace("\r\n", " ").Replace('\r', ' ').Replace('\n', ' ').Trim();
+            if (Brief(ex)) return "нет связи (" + ((System.Net.WebException)ex).Status + "): " + msg;
+            return ex.GetType().FullName + ": " + msg;
+        }
+
+        // Последние строки журнала для сообщения об ошибке: прежний журнал (error.old.log) и нынешний подряд, не больше
+        // 64 КБ с конца каждого — после смены журнала недостающие записи берутся из прежнего
+        public static string[] LogTail()
+        {
+            string text = LogTailOf(OldLogPath) + LogTailOf(LogPath);
+            return text.Replace("\r\n", "\n").Split('\n');
+        }
+
+        static string LogTailOf(string path)
+        {
+            if (!System.IO.File.Exists(path)) return "";
+            using (var fs = new System.IO.FileStream(path, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete))
+            {
+                long start = Math.Max(0, fs.Length - 64 * 1024);
+                fs.Seek(start, System.IO.SeekOrigin.Begin);
+                var buf = new byte[fs.Length - start];
+                int n = 0;
+                while (n < buf.Length) { int r = fs.Read(buf, n, buf.Length - n); if (r <= 0) break; n += r; }
+                string s = Encoding.UTF8.GetString(buf, 0, n);
+                if (start > 0) { int nl = s.IndexOf('\n'); s = nl >= 0 ? s.Substring(nl + 1) : ""; }   // первая строка — с середины
+                if (s.Length > 0 && !s.EndsWith("\n")) s += "\n";
+                return s;
+            }
+        }
+
+        // Последние count записей журнала целиком, со стеком. Запись начинается со строки с датой; строки до первой
+        // такой — хвост записи, начало которой отрезано, их нет
+        public static List<string> LastEntries(string[] lines, int count)
+        {
+            var list = new List<string>();
+            StringBuilder cur = null;
+            foreach (string l in lines)
+            {
+                if (EntryStart(l))
+                {
+                    if (cur != null) list.Add(cur.ToString().TrimEnd());
+                    cur = new StringBuilder();
+                }
+                if (cur != null) cur.Append(l).Append("\r\n");
+            }
+            if (cur != null) list.Add(cur.ToString().TrimEnd());
+            if (list.Count > count) list.RemoveRange(0, list.Count - count);
+            return list;
+        }
+
+        // Строка начинается с даты и времени: «2026-12-12 10:15:03 …» — так пишет LogAppend, а прежние версии писали дату по
+        // настройкам Windows: «12.12.2026 10:15:03», «12/12/2026 10:15:03 AM», «Сб, 12.12.26 10:15:03» (день недели впереди).
+        // Строки стека начинаются с пробелов, «--- Конец трассировки…» — с дефисов
+        static readonly System.Text.RegularExpressions.Regex EntryDate = new System.Text.RegularExpressions.Regex(@"^(?:[^\s\d-][^\d\r\n]{0,11})?\d{1,4}[./-]\d{1,2}[./-]\d{1,4}\s+\d{1,2}:\d{2}");
+
+        static bool EntryStart(string line)
+        {
+            return !string.IsNullOrEmpty(line) && EntryDate.IsMatch(line);
         }
 
         public static string NotePath { get { return System.IO.Path.Combine(Dir, "note.txt"); } }
@@ -90,8 +347,13 @@ namespace Kapsula
     class WeatherData
     {
         public string City = "", Error, Source = "Open-Meteo";
+        public bool NoLink;   // не ответил ни один сервис: сбой связи, а не непонятный ответ и не «Город не найден»
         public double Temp, Max, Min, Feels, Wind, WindDir, Humidity, Pressure, Uv, RainProb;
         public double DewPoint, PressureTrend, UvTomorrow = -1, RainMm;   // точка росы, изменение давления за 3 часа (мм), УФ завтра
+        // Вероятность осадков (%) за прошедший и за ближайший час и код погоды ближайшего часа — для карточки «Скоро дождь»
+        // (Weather.RainSoon). −1 — неизвестно: MET Norway вероятностей не даёт, тогда карточки нет
+        public double RainPrevHour = -1, RainNextHour = -1;
+        public int CodeNextHour = -1;
         public string Sunrise = "", Sunset = "";
         public bool IsDay = true;
         public int Code;
@@ -173,14 +435,81 @@ namespace Kapsula
             return new Color[] { Color.FromRgb(0x2C, 0x3E, 0x55), Color.FromRgb(0x55, 0x6D, 0x88) };
         }
 
+        // Сколько загрузок подряд не дозвались ни одного сервиса. Без сети попытки идут одна за другой (после неудачи — через
+        // пару минут), и в журнал попадает только первая из них, как у обновления (Updater.cs). Ответил хоть один сервис —
+        // счёт сначала
+        static volatile int linkFails;
+
+        static void LogLink(string where, Exception ex) { if (LogNow(linkFails)) Store.LogError(where, ex); }
+
+        // Писать ли сбой связи в журнал: только в первой загрузке после удачной (fails — сколько загрузок до неё подряд
+        // не дозвались ни одного сервиса)
+        public static bool LogNow(int fails)
+        {
+            return fails == 0;
+        }
+
+        // ---- «Скоро дождь» (IslandWindow.RainCheck): прошедший час сухой — вероятность осадков меньше RainDryMax и сейчас
+        // не льёт и не метёт, — а в ближайший час она не меньше RainLikely. Почасовая вероятность, а не 15-минутные осадки:
+        // вне Европы те у open-meteo собраны из почасовых и дают ложные тревоги
+        public const double RainDryMax = 30, RainLikely = 60;
+        public const int RainEveryHours = 3;   // не чаще раза в три часа
+
+        // Вероятность осадков (%) за прошедший и за ближайший час из почасового прогноза open-meteo: [прошедший, ближайший].
+        // У open-meteo это вероятность за предыдущий час: значение в начале текущего часа (start) — про час, что прошёл,
+        // следующее — про ближайший. Данных нет — −1 (тогда предупреждения нет)
+        public static double[] RainHours(object[] probs, int start)
+        {
+            var r = new double[] { -1, -1 };
+            if (probs == null || start < 0 || start + 1 >= probs.Length || probs[start] == null || probs[start + 1] == null) return r;
+            try
+            {
+                r[0] = Convert.ToDouble(probs[start], System.Globalization.CultureInfo.InvariantCulture);
+                r[1] = Convert.ToDouble(probs[start + 1], System.Globalization.CultureInfo.InvariantCulture);
+            }
+            catch { r[0] = r[1] = -1; }
+            return r;
+        }
+
+        // Предупредить ли: вероятность ближайшего часа целым числом процентов или −1 — нет. on — переключатель
+        // «Предупреждать о дожде», city — город выбран, codeNow — погода сейчас, last — когда предупреждали в прошлый раз
+        // (MinValue — ни разу; часы перевели назад — считается давно). Вероятности −1 (MET Norway) — молчим
+        public static int RainSoon(bool on, bool city, double prevHour, double nextHour, int codeNow, DateTime last, DateTime now)
+        {
+            if (!on || !city || prevHour < 0 || nextHour < 0) return -1;
+            if (prevHour >= RainDryMax || codeNow >= 51) return -1;   // коды WMO с 51 — морось, дождь, снег, ливни, гроза
+            if (nextHour < RainLikely) return -1;
+            if (last != DateTime.MinValue && now >= last && now - last < TimeSpan.FromHours(RainEveryHours)) return -1;
+            return (int)Math.Round(Math.Min(100, nextHour));
+        }
+
+        // Заголовок карточки — по погоде ближайшего часа: снег, гроза, иначе дождь
+        public static string RainTitle(int codeNext)
+        {
+            if ((codeNext >= 71 && codeNext <= 77) || codeNext == 85 || codeNext == 86) return "Скоро снег";
+            if (codeNext >= 95) return "Скоро гроза";
+            return "Скоро дождь";
+        }
+
+        public static string RainSub(int prob) { return "В ближайший час — " + prob + "%"; }
+
+        // Значок карточки: погода ближайшего часа, если в ней осадки; иначе — дождь
+        public static int RainArtCode(int codeNext) { return codeNext >= 51 ? codeNext : 61; }
+
         public static WeatherData Fetch(string city)
+        {
+            WeatherData w = Load(city);
+            linkFails = w.NoLink ? linkFails + 1 : 0;
+            return w;
+        }
+
+        static WeatherData Load(string city)
         {
             var w = new WeatherData();
             try
             {
                 System.Net.ServicePointManager.SecurityProtocol = (System.Net.SecurityProtocolType)3072;
                 var inv = System.Globalization.CultureInfo.InvariantCulture;
-                var js = new System.Web.Script.Serialization.JavaScriptSerializer();
                 string lat = Store.Get("lat"), lon = Store.Get("lon");
                 w.City = Store.Get("cityName");
                 if (Store.Get("cityQuery") != city || lat == "" || lon == "")
@@ -189,6 +518,7 @@ namespace Kapsula
                     if (!Geocode(city, out la, out lo, out name, out reached))
                     {
                         w.Error = reached ? "Город не найден" : "Сервисы поиска городов недоступны — возможно, их блокирует провайдер";
+                        w.NoLink = !reached;
                         return w;
                     }
                     lat = la.ToString("0.####", inv); lon = lo.ToString("0.####", inv);
@@ -199,66 +529,12 @@ namespace Kapsula
                 if (Environment.GetEnvironmentVariable("KAPSULA_WEATHER") != "met")
                     try { f = Download("https://api.open-meteo.com/v1/forecast?latitude=" + lat + "&longitude=" + lon +
                     "&current=temperature_2m,apparent_temperature,weather_code,is_day,wind_speed_10m,wind_direction_10m,relative_humidity_2m,surface_pressure" +
-                    "&hourly=temperature_2m,weather_code,surface_pressure,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_probability_max,precipitation_sum" +
+                    "&hourly=temperature_2m,weather_code,surface_pressure,is_day,precipitation_probability&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_probability_max,precipitation_sum" +
                     "&wind_speed_unit=ms&timezone=auto&forecast_days=6"); }
-                    catch (Exception ex) { Store.LogError("погода open-meteo", ex); }
+                    catch (Exception ex) { LogLink("погода open-meteo", ex); }
                 // open-meteo недоступен (бывает, что его блокирует провайдер) — прогноз норвежской метеослужбы
                 if (f == null) { FetchMet(lat, lon, w); return w; }
-                var r = (Dictionary<string, object>)js.DeserializeObject(f);
-                var cur = (Dictionary<string, object>)r["current"];
-                w.Temp = Convert.ToDouble(cur["temperature_2m"], inv);
-                w.Code = Convert.ToInt32(cur["weather_code"], inv);
-                w.Feels = Num(cur, "apparent_temperature", w.Temp);
-                w.IsDay = Num(cur, "is_day", 1) > 0.5;
-                w.Wind = Num(cur, "wind_speed_10m", 0);
-                w.WindDir = Num(cur, "wind_direction_10m", 0);
-                w.Humidity = Num(cur, "relative_humidity_2m", 0);
-                w.Pressure = Num(cur, "surface_pressure", 0) * 0.750062; // гПа → мм рт. ст.
-                string curTime = Convert.ToString(cur["time"]);
-                string hourPrefix = curTime.Length >= 13 ? curTime.Substring(0, 13) : curTime;
-
-                var hourly = (Dictionary<string, object>)r["hourly"];
-                object[] ht = Arr(hourly["time"]), htemp = Arr(hourly["temperature_2m"]), hcode = Arr(hourly["weather_code"]);
-                int start = 0;
-                for (int i = 0; i < ht.Length; i++) if (string.CompareOrdinal(Convert.ToString(ht[i]), hourPrefix) >= 0) { start = i; break; }
-                object[] hpres = hourly.ContainsKey("surface_pressure") ? Arr(hourly["surface_pressure"]) : new object[0];
-                object[] hday = hourly.ContainsKey("is_day") ? Arr(hourly["is_day"]) : new object[0];
-                // первая колонка — текущий час, дальше через три часа
-                for (int i = start; i < ht.Length && w.Hours.Count < 8; i += 3)
-                {
-                    string t = Convert.ToString(ht[i]);
-                    int hc = Convert.ToInt32(hcode[i], inv);
-                    string isDay = i < hday.Length && hday[i] != null && Convert.ToDouble(hday[i], inv) > 0.5 ? "1" : "0";
-                    w.Hours.Add(new string[] { t.Length >= 16 ? t.Substring(11, 5) : t, Symbol(hc), T(htemp[i]), hc.ToString(), isDay });
-                }
-                // давление растёт или падает: сравниваем с прогнозом через три часа
-                if (start + 3 < hpres.Length && hpres[start] != null && hpres[start + 3] != null)
-                    w.PressureTrend = (Convert.ToDouble(hpres[start + 3], inv) - Convert.ToDouble(hpres[start], inv)) * 0.750062;
-                // точка росы по формуле Магнуса — из температуры и влажности
-                if (w.Humidity > 0)
-                {
-                    double g = Math.Log(w.Humidity / 100.0) + 17.62 * w.Temp / (243.12 + w.Temp);
-                    w.DewPoint = 243.12 * g / (17.62 - g);
-                }
-
-                var daily = (Dictionary<string, object>)r["daily"];
-                object[] dt = Arr(daily["time"]), dmax = Arr(daily["temperature_2m_max"]), dmin = Arr(daily["temperature_2m_min"]), dcode = Arr(daily["weather_code"]);
-                var ru = new System.Globalization.CultureInfo("ru-RU");
-                for (int i = 0; i < dt.Length && i < 6; i++)
-                {
-                    DateTime d = DateTime.ParseExact(Convert.ToString(dt[i]), "yyyy-MM-dd", inv);
-                    if (i == 0)
-                    {
-                        w.Max = Convert.ToDouble(dmax[i], inv); w.Min = Convert.ToDouble(dmin[i], inv);
-                        w.Sunrise = Clock(daily, "sunrise"); w.Sunset = Clock(daily, "sunset");
-                        w.Uv = First(daily, "uv_index_max"); w.RainProb = First(daily, "precipitation_probability_max");
-                        if (daily.ContainsKey("precipitation_sum")) w.RainMm = First(daily, "precipitation_sum");
-                    }
-                    if (i == 1) { object[] uvs = Arr(daily["uv_index_max"]); if (uvs.Length > 1 && uvs[1] != null) w.UvTomorrow = Convert.ToDouble(uvs[1], inv); }
-                    int dc = Convert.ToInt32(dcode[i], inv);
-                    string dn = ru.DateTimeFormat.GetAbbreviatedDayName(d.DayOfWeek);
-                    w.Days.Add(new string[] { i == 0 ? "Сегодня" : char.ToUpper(dn[0]) + dn.Substring(1), Symbol(dc), T(dmax[i]), T(dmin[i]), dc.ToString() });
-                }
+                ParseOpenMeteo(f, w);
             }
             // Сбои связи ловятся там, где идёт загрузка (Geocode, open-meteo выше, FetchMet), — сюда доходит непонятный
             // ответ сервиса. Текст исключения не показываем: без языкового пакета .NET он английский («The given key was
@@ -266,6 +542,74 @@ namespace Kapsula
             // устраивает RefreshWeather
             catch (Exception ex) { Store.LogError("погода", ex); w.Error = "Не удалось получить прогноз — попробую ещё раз через пару минут"; }
             return w;
+        }
+
+        // Разбор ответа open-meteo в w: погода сейчас, часы (текущий и дальше через три), вероятность осадков за прошедший
+        // и ближайший час, дни. Без сети — tests.ps1 проверяет его на сохранённом ответе. Непонятный ответ — исключение,
+        // его ловит Load
+        static void ParseOpenMeteo(string f, WeatherData w)
+        {
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            var js = new System.Web.Script.Serialization.JavaScriptSerializer();
+            var r = (Dictionary<string, object>)js.DeserializeObject(f);
+            var cur = (Dictionary<string, object>)r["current"];
+            w.Temp = Convert.ToDouble(cur["temperature_2m"], inv);
+            w.Code = Convert.ToInt32(cur["weather_code"], inv);
+            w.Feels = Num(cur, "apparent_temperature", w.Temp);
+            w.IsDay = Num(cur, "is_day", 1) > 0.5;
+            w.Wind = Num(cur, "wind_speed_10m", 0);
+            w.WindDir = Num(cur, "wind_direction_10m", 0);
+            w.Humidity = Num(cur, "relative_humidity_2m", 0);
+            w.Pressure = Num(cur, "surface_pressure", 0) * 0.750062; // гПа → мм рт. ст.
+            string curTime = Convert.ToString(cur["time"]);
+            string hourPrefix = curTime.Length >= 13 ? curTime.Substring(0, 13) : curTime;
+
+            var hourly = (Dictionary<string, object>)r["hourly"];
+            object[] ht = Arr(hourly["time"]), htemp = Arr(hourly["temperature_2m"]), hcode = Arr(hourly["weather_code"]);
+            int start = 0;
+            for (int i = 0; i < ht.Length; i++) if (string.CompareOrdinal(Convert.ToString(ht[i]), hourPrefix) >= 0) { start = i; break; }
+            object[] hpres = hourly.ContainsKey("surface_pressure") ? Arr(hourly["surface_pressure"]) : new object[0];
+            object[] hday = hourly.ContainsKey("is_day") ? Arr(hourly["is_day"]) : new object[0];
+            // первая колонка — текущий час, дальше через три часа
+            for (int i = start; i < ht.Length && w.Hours.Count < 8; i += 3)
+            {
+                string t = Convert.ToString(ht[i]);
+                int hc = Convert.ToInt32(hcode[i], inv);
+                string isDay = i < hday.Length && hday[i] != null && Convert.ToDouble(hday[i], inv) > 0.5 ? "1" : "0";
+                w.Hours.Add(new string[] { t.Length >= 16 ? t.Substring(11, 5) : t, Symbol(hc), T(htemp[i]), hc.ToString(), isDay });
+            }
+            // вероятность осадков за прошедший и за ближайший час — для карточки «Скоро дождь» (RainHours)
+            double[] rainH = RainHours(hourly.ContainsKey("precipitation_probability") ? Arr(hourly["precipitation_probability"]) : null, start);
+            w.RainPrevHour = rainH[0]; w.RainNextHour = rainH[1];
+            if (start + 1 < hcode.Length && hcode[start + 1] != null) w.CodeNextHour = Convert.ToInt32(hcode[start + 1], inv);
+            // давление растёт или падает: сравниваем с прогнозом через три часа
+            if (start + 3 < hpres.Length && hpres[start] != null && hpres[start + 3] != null)
+                w.PressureTrend = (Convert.ToDouble(hpres[start + 3], inv) - Convert.ToDouble(hpres[start], inv)) * 0.750062;
+            // точка росы по формуле Магнуса — из температуры и влажности
+            if (w.Humidity > 0)
+            {
+                double g = Math.Log(w.Humidity / 100.0) + 17.62 * w.Temp / (243.12 + w.Temp);
+                w.DewPoint = 243.12 * g / (17.62 - g);
+            }
+
+            var daily = (Dictionary<string, object>)r["daily"];
+            object[] dt = Arr(daily["time"]), dmax = Arr(daily["temperature_2m_max"]), dmin = Arr(daily["temperature_2m_min"]), dcode = Arr(daily["weather_code"]);
+            var ru = new System.Globalization.CultureInfo("ru-RU");
+            for (int i = 0; i < dt.Length && i < 6; i++)
+            {
+                DateTime d = DateTime.ParseExact(Convert.ToString(dt[i]), "yyyy-MM-dd", inv);
+                if (i == 0)
+                {
+                    w.Max = Convert.ToDouble(dmax[i], inv); w.Min = Convert.ToDouble(dmin[i], inv);
+                    w.Sunrise = Clock(daily, "sunrise"); w.Sunset = Clock(daily, "sunset");
+                    w.Uv = First(daily, "uv_index_max"); w.RainProb = First(daily, "precipitation_probability_max");
+                    if (daily.ContainsKey("precipitation_sum")) w.RainMm = First(daily, "precipitation_sum");
+                }
+                if (i == 1) { object[] uvs = Arr(daily["uv_index_max"]); if (uvs.Length > 1 && uvs[1] != null) w.UvTomorrow = Convert.ToDouble(uvs[1], inv); }
+                int dc = Convert.ToInt32(dcode[i], inv);
+                string dn = ru.DateTimeFormat.GetAbbreviatedDayName(d.DayOfWeek);
+                w.Days.Add(new string[] { i == 0 ? "Сегодня" : char.ToUpper(dn[0]) + dn.Substring(1), Symbol(dc), T(dmax[i]), T(dmin[i]), dc.ToString() });
+            }
         }
 
         // Проверка (ключ --weathertest город файл): каждый сервис по отдельности
@@ -334,7 +678,7 @@ namespace Kapsula
                         return true;
                     }
                 }
-                catch (Exception ex) { Store.LogError("город open-meteo", ex); }
+                catch (Exception ex) { LogLink("город open-meteo", ex); }
             if (only == "" || only == "osm")
                 try
                 {
@@ -348,7 +692,7 @@ namespace Kapsula
                         return true;
                     }
                 }
-                catch (Exception ex) { Store.LogError("город OpenStreetMap", ex); }
+                catch (Exception ex) { LogLink("город OpenStreetMap", ex); }
             if (only == "" || only == "photon")
                 try
                 {
@@ -365,7 +709,7 @@ namespace Kapsula
                         return true;
                     }
                 }
-                catch (Exception ex) { Store.LogError("город Photon", ex); }
+                catch (Exception ex) { LogLink("город Photon", ex); }
             return false;
         }
 
@@ -395,8 +739,9 @@ namespace Kapsula
             string json;
             try { json = Download("https://api.met.no/weatherapi/locationforecast/2.0/complete?lat=" + lat + "&lon=" + lon); }
             // сюда приходят, когда open-meteo тоже не ответил: чаще всего сеть ещё не поднялась после сна или входа в Windows.
-            // Текст исключения (английский без языкового пакета .NET) — только в error.log
-            catch (Exception ex) { Store.LogError("погода MET Norway", ex); w.Error = "Погодные сервисы недоступны — нет связи или их блокирует провайдер. Попробую ещё раз через пару минут."; return; }
+            // Текст исключения (английский без языкового пакета .NET) — только в error.log. Если Windows при этом говорит, что
+            // интернета нет, остров напишет «Нет интернета» (IslandWindow.WeatherNoNet)
+            catch (Exception ex) { LogLink("погода MET Norway", ex); w.Error = "Погодные сервисы недоступны — нет связи или их блокирует провайдер. Попробую ещё раз через пару минут."; w.NoLink = true; return; }
             var root = (Dictionary<string, object>)js.DeserializeObject(json);
             object[] ts = Arr(((Dictionary<string, object>)root["properties"])["timeseries"]);
             if (ts.Length == 0) { w.Error = "Прогноз пуст"; return; }
@@ -1145,14 +1490,16 @@ namespace Kapsula
             catch { return null; }
         }
 
-        // Цель ярлыка, её аргументы и откуда он берёт значок (IconLocation, «путь,номер»; пусто — значок цели)
-        public static bool LnkDetails(string lnk, out string target, out string args, out string icon)
+        // Цель ярлыка, её аргументы и откуда он берёт значок (IconLocation, «путь,номер»; пусто — значок цели).
+        // shell — WScript.Shell того, кто читает ярлыки: сбор библиотеки создаёт свой в своём потоке и сам его освобождает
+        public static bool LnkDetails(object shell, string lnk, out string target, out string args, out string icon)
         {
             target = ""; args = ""; icon = "";
+            if (shell == null) return false;
+            object sc = null;
             try
             {
-                if (wsh == null) wsh = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
-                object sc = wsh.GetType().InvokeMember("CreateShortcut", System.Reflection.BindingFlags.InvokeMethod, null, wsh, new object[] { lnk });
+                sc = shell.GetType().InvokeMember("CreateShortcut", System.Reflection.BindingFlags.InvokeMethod, null, shell, new object[] { lnk });
                 Type t = sc.GetType();
                 target = t.InvokeMember("TargetPath", System.Reflection.BindingFlags.GetProperty, null, sc, null) as string ?? "";
                 args = t.InvokeMember("Arguments", System.Reflection.BindingFlags.GetProperty, null, sc, null) as string ?? "";
@@ -1160,6 +1507,14 @@ namespace Kapsula
                 return true;
             }
             catch { return false; }
+            finally { Release(sc); }
+        }
+
+        // Освободить объект COM сразу, а не когда до него дойдёт сборщик мусора. null и обычный объект — ничего
+        public static void Release(object o)
+        {
+            try { if (o != null && System.Runtime.InteropServices.Marshal.IsComObject(o)) System.Runtime.InteropServices.Marshal.ReleaseComObject(o); }
+            catch { }
         }
 
         public static ImageSource IconFor(string path)

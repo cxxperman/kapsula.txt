@@ -8,7 +8,7 @@
 // курсор — тоже (рисуется поверх кадра там, куда «водит» проверка поглаживания). Кадр снимается RenderTargetBitmap
 // 25 раз в секунду по часам и кладётся на выдуманные обои (те же, что у dock.txt): остров прозрачный по краям, и на
 // гифке он стоит у верхнего края цветного «рабочего стола». Не успел кадр — следующий номер повторяет прошлый, и
-// запись идёт с той же скоростью, что и на экране.
+// запись идёт с той же скоростью, что и на экране; сколько таких повторов, запись печатает в конце (GifScenes.Summary).
 // Это не запись экрана из «Снимков экрана» (класс Recorder в Services.cs): та пишет настоящий экран через ffmpeg.
 using DevTxt;
 using System;
@@ -58,6 +58,14 @@ namespace Kapsula
         // Общая громкость выдуманного звука в момент t: 0…1, громче всего на ударе баса
         public static double Level(double t) { return 0.35 + 0.6 * Pulse(t * 2, 6); }
 
+        // Итог записи: сколько из frames кадров повторяют предыдущий — снимок не успел к своему времени, и на гифке
+        // в этом месте рывок. Чем меньше, тем ровнее движение
+        public static string Summary(int frames, int repeats)
+        {
+            int pct = frames > 0 ? (int)Math.Round(100.0 * repeats / frames) : 0;
+            return "кадров: " + frames + ", повторяют предыдущий: " + repeats + " (" + pct + "%)";
+        }
+
         // Удар и затухание: 1 в начале каждой доли, дальше спадает
         static double Pulse(double beats, double decay)
         {
@@ -79,10 +87,12 @@ namespace Kapsula
                     if (sb.Length > 0) sb.Append(' ');
                     sb.Append(a.Length == 0 || a.IndexOfAny(new char[] { ' ', '\t', '"' }) >= 0 ? "\"" + a.Replace("\"", "\\\"") + "\"" : a);
                 }
-                var psi = new ProcessStartInfo(Process.GetCurrentProcess().MainModule.FileName, sb.ToString()) { UseShellExecute = false };
+                var psi = new ProcessStartInfo(Process.GetCurrentProcess().MainModule.FileName, sb.ToString()) { UseShellExecute = false, RedirectStandardOutput = true };
                 psi.EnvironmentVariables["KAPSULA_TEST_STORE"] = dir;
                 using (Process p = Process.Start(psi))
                 {
+                    // итог записи (GifScenes.Summary) — дальше, тому, кто запускал, байт в байт
+                    using (Stream to = Console.OpenStandardOutput()) p.StandardOutput.BaseStream.CopyTo(to);
                     p.WaitForExit();
                     return p.ExitCode;
                 }
@@ -183,9 +193,12 @@ namespace Kapsula
 
             double fh;
             int ms = RecBuild(scene, out fh);
-            const double k = 2;   // кадр вдвое крупнее: при сжатии до ширины гифки буквы остаются чёткими
+            // кадр в полтора раза крупнее: при сжатии до ширины гифки (720 точек) буквы остаются чёткими, а точек в 1,8 раза
+            // меньше, чем в двойном (2,25 против 4 на точку острова), — снимок реже опаздывает к своим 40 мс, и повторов
+            // кадров (рывков на гифке) меньше
+            const double k = 1.5;
             double fw = BaseW;
-            int pw = (int)Math.Round(fw * k), ph = (int)Math.Round(fh * k), total = ms / GifScenes.FrameMs, written = 0;
+            int pw = (int)Math.Round(fw * k), ph = (int)Math.Round(fh * k), total = ms / GifScenes.FrameMs, written = 0, repeats = 0;
             var island = new RenderTargetBitmap(pw, ph, 96 * k, 96 * k, PixelFormats.Pbgra32);
             var frameBmp = new RenderTargetBitmap(pw, ph, 96 * k, 96 * k, PixelFormats.Pbgra32);
             Brush[] wall = RecWallpaper();
@@ -273,6 +286,7 @@ namespace Kapsula
                 var numbers = new int[due - written];
                 for (int i = 0; i < numbers.Length; i++) numbers[i] = written + 1 + i;
                 written = due;
+                repeats += numbers.Length - 1;   // все номера после первого — копии этого же снимка
                 queue.Add(new KeyValuePair<byte[], int[]>(px, numbers));
                 if (written < total) return;
                 done = true;
@@ -280,6 +294,8 @@ namespace Kapsula
                 queue.CompleteAdding();
                 foreach (Thread th in workers) th.Join();
                 if (failure != null) Console.Error.WriteLine(failure);
+                // в UTF-8, как печатает сборщик в build.ps1 (/utf8output): своей консоли у Kapsula нет
+                else using (var o = new StreamWriter(Console.OpenStandardOutput(), new System.Text.UTF8Encoding(false))) o.WriteLine(GifScenes.Summary(total, repeats));
                 Environment.Exit(failure == null ? 0 : 1);
             };
             CompositionTarget.Rendering += frame;

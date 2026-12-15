@@ -102,7 +102,6 @@ namespace Kapsula
             ApplyPlayerStyle();
         }
         public double Scale = 1;
-        public string TestColor;
         public bool TestSettings, TestSettingsTop;
         public double TestSettingsScroll;   // ключ --settingsscroll N
         public string TestSettingsTab;   // ключ --settingstab «Раздел»
@@ -181,8 +180,7 @@ namespace Kapsula
             NetWatchStart();      // пропал интернет — зверёк встревожен, вернулся — радуется
             { double pw, ph; if (double.TryParse(Store.Get("pillW"), out pw)) pillExtraW = Math.Max(0, Math.Min(240, pw)); if (double.TryParse(Store.Get("pillH"), out ph)) pillOwnH = Math.Max(CH, Math.Min(60, ph)); }
             ShowNotifications = Store.Get("notifications") == "1";
-            int mi;
-            MonitorIndex = int.TryParse(Store.Get("monitor"), out mi) ? mi : -1;
+            MonitorIndex = ParseMonitor(Store.Get("monitor"));   // номер монитора или «active» — где активное окно (Follow.cs)
             double lo;
             if (double.TryParse(Store.Get("lyricOffset"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out lo)) LyricOffset = lo;
             ShowInCapture = Store.Get("showInCapture") == "1";
@@ -260,7 +258,22 @@ namespace Kapsula
         {
             // glassHide: пока открыта панель с «матовым стеклом», остров в снимки экрана не попадает —
             // иначе он попадал бы и в собственный снимок фона, и размытие не могло бы быть живым
-            if (hwnd != IntPtr.Zero) Native.SetWindowDisplayAffinity(hwnd, Capturable || (ShowInCapture && !glassHide) ? 0u : 0x11u);
+            captureDemo = DemoNow;
+            if (hwnd != IntPtr.Zero) Native.SetWindowDisplayAffinity(hwnd, CaptureAffinity(Capturable, ShowInCapture, glassHide, captureDemo));
+        }
+
+        // Идёт демка Discord — ваш экран смотрят другие. Тогда остров скрыт от захвата и при «Показывать остров на скриншотах»:
+        // в трансляцию не попадают карточки с личными сообщениями, а сами карточки и история работают как обычно
+        bool DemoNow { get { return DiscordLive && (dvStream || dvStreamSeen); } }
+        bool captureDemo;   // с какой демкой остров последний раз настроен для захвата (ExtrasTick, DiscordVoiceMessage)
+
+        void DemoCaptureCheck() { if (DemoNow != captureDemo) ApplyCapture(); }
+
+        // Как показывать остров программам захвата экрана: 0 — виден, 0x11 (WDA_EXCLUDEFROMCAPTURE) — скрыт.
+        // capturable — проверочная копия, она снимает себя всегда
+        public static uint CaptureAffinity(bool capturable, bool showInCapture, bool glassHide, bool demo)
+        {
+            return capturable || (showInCapture && !glassHide && !demo) ? 0u : 0x11u;
         }
 
         public void SetFlag(string key, bool v)
@@ -284,7 +297,7 @@ namespace Kapsula
                 case "brightHud": BrightHud = v; if (v) StartBrightnessWatch(); else StopBrightnessWatch(); break;
                 case "detach": AllowDetach = v; if (!v && detached) Attach(true); break;
                 case "walk": WalkOn = v; if (!v) WalkHome(); break;
-                case "notifications": ShowNotifications = v; if (v) StartNotifications(); else notifStop = true; break;
+                case "notifications": ShowNotifications = v; if (v) { notifDenied = false; notifFails = 0; notifPrimed = false; StartNotifications(); } else notifStop = true; break;
                 case "lyrics": Store.Set("lyrics", v ? "on" : "off"); lyricsKey = null; SetLyrics(null); RenderMedia(); break;
                 case "gameLoad": SystemTick(); RenderCompact(); SetTargets(); break;   // строка нагрузки в игре появляется и пропадает сразу
                 case "hubShare": case "hubUnread": HubShareAll(); break;               // запретили показывать — состояния в хабе сразу пустеют
@@ -327,7 +340,8 @@ namespace Kapsula
             if (!TestSettings) settingsWin.Activate();   // проверочные снимки не отнимают фокус у ваших окон
         }
         static readonly Color DefaultAccent = Color.FromRgb(0x4C, 0xD9, 0x7B);
-        static readonly FontFamily Icons = new FontFamily("Segoe MDL2 Assets");
+        // значки — Segoe Fluent Icons Windows 11, как в окне настроек; на Windows 10 его нет — тогда Segoe MDL2 Assets
+        static readonly FontFamily Icons = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets");
         static readonly FontFamily Symbols = new FontFamily("Segoe UI Symbol");
 
         public bool Capturable, TestLyrics, TestCard, TestNote, TestRec;
@@ -469,6 +483,8 @@ namespace Kapsula
         TextBlock cGlyph, cText, cRight;
         Bar cBar;
         StackPanel eq;
+        bool eqRunning;          // полоски эквалайзера качаются (SyncEq)
+        bool compactRendering;   // идёт RenderCompactCore: видимость полосок может мигнуть, сверяем их один раз в конце
         string toastGlyph, toastText, toastRight;
         double toastValue = -1;
         Brush toastBrush;
@@ -506,6 +522,7 @@ namespace Kapsula
         WeatherData weather;
         bool weatherBusy;
         int weatherAt;
+        bool weatherNoLink;   // последняя загрузка прогноза сорвалась из-за связи: не ответил ни один сервис (WeatherEvery)
         TextBlock cpuText, ramText;
         Bar cpuBar, ramBar;
         Tile themeTile, micTile, autoTile, sleepTile;
@@ -582,7 +599,7 @@ namespace Kapsula
             Height = BaseH * Scale;
             PlaceWindow();
             Top = 0;
-            FontFamily = FontFor(Environment.GetEnvironmentVariable("KAPSULA_FONT") ?? Store.Get("font"));   // свой шрифт острова (по умолчанию — системный); KAPSULA_FONT — для проверок
+            SetIslandFont(Environment.GetEnvironmentVariable("KAPSULA_FONT") ?? Store.Get("font"));   // свой шрифт острова (по умолчанию — системный); KAPSULA_FONT — для проверок
             UseLayoutRounding = true;
             TextOptions.SetTextFormattingMode(this, TextFormattingMode.Ideal);
 
@@ -599,6 +616,11 @@ namespace Kapsula
 
             SourceInitialized += OnSourceInitialized;
             Closed += OnClosed;
+            // Закрыть окно просят снаружи (taskkill без /F, «Снять задачу», программа удаления) — выходим, как по
+            // «Выходу»: иначе процесс остался бы без окна и без значка у часов. Alt+F4 сюда не доходит: он закрывает только
+            // открытое (WndProc, UserCloseMessage). Выход через Application.Shutdown (Quit, QuitForTest, RestartForUpdate,
+            // конец сеанса) отмену не слушает, а второй Shutdown ничего не делает
+            Closing += delegate(object s, System.ComponentModel.CancelEventArgs e) { e.Cancel = true; Quit(); };
             Deactivated += delegate { if (state == 4 && ForceOpen == -1) SetState(0); if (LibDeactivated()) return; SetNoActivate(true); };
             PreviewKeyDown += delegate(object s, KeyEventArgs e) { if (e.Key == Key.Escape) { if (state == 5) { CloseLibrary(true); e.Handled = true; return; } if (state == 4) SetState(0); Keyboard.ClearFocus(); SetNoActivate(true); } };
             IndexApps();
@@ -918,6 +940,7 @@ namespace Kapsula
             top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             nCover = new Border { Width = 44, Height = 44, CornerRadius = new CornerRadius(11), Background = Glass.Fill };
+            CoverOpens(nCover);   // щелчок по обложке — окно плеера вперёд, а не раскрытие панели (PlayerGestures.cs)
             top.Children.Add(nCover);
             var names = miniNames = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             nTitle = new TextBlock { Foreground = Fg, FontSize = 14, FontWeight = FontWeights.SemiBold };
@@ -1216,7 +1239,7 @@ namespace Kapsula
             budsName = new TextBlock { Foreground = Fg, FontSize = 13.5, FontWeight = FontWeights.SemiBold };
             Ui.Lines(budsName, 2);   // длинное имя модели («Наушники Sony WH-1000XM5») — второй строкой, а не «Наушники Sony WH-…»
             budsNote = new TextBlock { Foreground = Dim, FontSize = 11, Margin = new Thickness(0, 1, 0, 0), Visibility = Visibility.Collapsed, TextTrimming = TextTrimming.CharacterEllipsis };
-            budsPct = new TextBlock { Foreground = Fg, FontSize = 21, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 1, 0, 5) };
+            budsPct = new TextBlock { Foreground = Fg, FontSize = 21, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 1, 0, 5), FontFamily = BigFont };   // крупное число — начертанием Display
             budsBarFill = new Border { Height = 5, CornerRadius = new CornerRadius(2.5), HorizontalAlignment = HorizontalAlignment.Left, Width = 0 };
             budsBarTrack = new Border { Height = 5, Width = BudsBarW, CornerRadius = new CornerRadius(2.5), Background = Glass.Fill, HorizontalAlignment = HorizontalAlignment.Left, Child = budsBarFill };
             right.Children.Add(budsName); right.Children.Add(budsNote); right.Children.Add(budsPct); right.Children.Add(budsBarTrack);
@@ -1258,6 +1281,16 @@ namespace Kapsula
             SetTargets();
             cardUntil = Environment.TickCount + 7000;
 
+            if (Still)
+            {
+                // «Меньше движения» или анимации Windows выключены: рисунок стоит, проценты и полоса — сразу итоговые
+                if (cardRingTimer != null) cardRingTimer.Stop();
+                budsScale.BeginAnimation(ScaleTransform.ScaleXProperty, null); budsScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+                budsScale.ScaleX = budsScale.ScaleY = 1; budsFloat.Y = 0;
+                budsPanel.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(160)));
+                if (known) { budsPct.Text = level + "%"; budsBarFill.Width = BudsBarW * level / 100.0; }
+                return;
+            }
             var pop = new DoubleAnimation(0.5, 1, TimeSpan.FromMilliseconds(Tokens.Motion.SlowMs)) { EasingFunction = new ExponentialEase { Exponent = 7, EasingMode = EasingMode.EaseOut } };   // быстрый вход Windows 11, без отскока
             budsScale.BeginAnimation(ScaleTransform.ScaleXProperty, pop);
             budsScale.BeginAnimation(ScaleTransform.ScaleYProperty, pop);
@@ -1588,17 +1621,14 @@ namespace Kapsula
         public bool CanRestartNow(int idleMs)
         {
             if (state == 2 || state == 4 || state == 5) return false;
-            if (Recorder.Active || timerRinging || timerEnd > DateTime.Now) return false;
+            // перезапуск обнулил бы секундомер — и идущий, и остановленный, на котором ещё время и круги (их, может быть,
+            // сейчас читают); сброшенный не мешает. Перезапустить вручную можно всегда: «Перезапустить» в карточке обновления,
+            // «Проверить обновления» в настройках и в меню значка
+            if (Recorder.Active || timerRinging || timerEnd > DateTime.Now || !chrono.Zero) return false;
             return Native.IdleMs() >= idleMs;
         }
 
         public void UpdateToast(string text) { Toast("", text, null, -1, null); }
-
-        public void NotifyUpdated()
-        {
-            Toast("", "kapsula.txt обновлена до " + Updater.CurrentText, null, -1, null);
-            petGiftUntil = Environment.TickCount + 9000;   // зверёк с подарком
-        }
 
         static void RevealFile(string path)
         {
@@ -1780,10 +1810,24 @@ namespace Kapsula
             return System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
         }
 
+        // Временные файлы идущей загрузки: Chrome и Edge, Firefox, Opera, Safari
+        static readonly string[] TempDownloadExts = { ".crdownload", ".part", ".opdownload", ".download" };
+
         static bool IsTempDownload(string f)
         {
             string e = System.IO.Path.GetExtension(f).ToLowerInvariant();
-            return e == ".crdownload" || e == ".part" || e == ".opdownload" || e == ".download";
+            return Array.IndexOf(TempDownloadExts, e) >= 0;
+        }
+
+        // Временные файлы загрузок в папке. Отбирает по маске сама система: полный список «Загрузок» (там бывают тысячи
+        // файлов) раз в секунду не нужен. Маска сверяет и короткие имена 8.3 — поэтому расширение проверяется ещё раз
+        public static List<string> TempDownloads(string dir)
+        {
+            var res = new List<string>();
+            foreach (string ext in TempDownloadExts)
+                foreach (string f in System.IO.Directory.EnumerateFiles(dir, "*" + ext))
+                    if (IsTempDownload(f)) res.Add(f);
+            return res;
         }
 
         static long FileLen(string f)
@@ -1815,9 +1859,8 @@ namespace Kapsula
                 dlPollAt = now;
                 string grow = null; long growSize = 0, growDelta = 0;
                 var seen = new Dictionary<string, long>();
-                foreach (string f in System.IO.Directory.GetFiles(dlDir))
+                foreach (string f in TempDownloads(dlDir))
                 {
-                    if (!IsTempDownload(f)) continue;
                     long len = FileLen(f);
                     if (len < 0) continue;
                     seen[f] = len;
@@ -2141,6 +2184,7 @@ namespace Kapsula
                     if (pomoPhase != 0) AddCmd("Остановить помодоро", "кругов сделано: " + pomoRounds, "", null, delegate { PomodoroStop(); });
                     else AddCmd("Помодоро: 25 минут работы, 5 отдыха", "отсчёт в капсуле", "", null, delegate { PomodoroStart(); });
                 }
+                FillChronoCmd(pq);     // «секундомер» — запустить, круг, стоп, сброс (Chrono.cs)
             }
             if (q.Length > 0 && ClaudeBridge.Enabled && !dictating)
             {
@@ -2679,6 +2723,8 @@ namespace Kapsula
             eq = new StackPanel { Orientation = Orientation.Horizontal, Height = 14, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
             for (int i = 0; i < 4; i++)
                 eq.Children.Add(new Rectangle { Width = 2.5, Height = 14, RadiusX = 1.25, RadiusY = 1.25, Fill = accent, Margin = new Thickness(1.25, 0, 1.25, 0), RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = new ScaleTransform(1, 0.25) });
+            // капсулу спрятали под панелью или карточкой, окно показали — полоски сразу встают или снова качаются
+            eq.IsVisibleChanged += delegate { if (!compactRendering) SyncEq(); };
             right.Children.Add(eq);
             compactHost.Children.Add(right);
         }
@@ -2826,6 +2872,7 @@ namespace Kapsula
             if (b == null) return;
             if (on && page != p) ShowPage(p);
             if (on && p == PToday && todayWeek) { todayWeek = false; Store.Set("todayView", ""); RenderToday(); ApplyTodayMode(false); }   // правят раскладку «месяц и день», а не неделю
+            if (on && p == PHome) ShowMixer(false);   // правят блоки «Главной» — микшер, что лежал поверх, закрывается
             b.SetEditing(on);
             if (b == homeBoard) ApplyHomeLayout();
             SetTargets(); RefreshPencil();
@@ -2893,7 +2940,7 @@ namespace Kapsula
             Border t = tabs[TabGroups[GroupOf(page)][0]];
             if (t.ActualWidth <= 0) return;
             double x = t.TranslatePoint(new Point(0, 0), tabHost).X, w = t.ActualWidth;
-            if (!animate || tabGlow.ActualWidth <= 0 || state != 2)
+            if (!animate || Still || tabGlow.ActualWidth <= 0 || state != 2)
             {
                 tabGlowX.BeginAnimation(TranslateTransform.XProperty, null); tabGlow.BeginAnimation(FrameworkElement.WidthProperty, null);
                 tabGlowX.X = x; tabGlow.Width = w;
@@ -2973,6 +3020,7 @@ namespace Kapsula
             RiderCapture();   // зверёк сидел на месте зверька прежней страницы — прыгнет оттуда
             if (prev != idx) { Board ob = BoardFor(prev); if (ob != null && ob.Editing) ob.SetEditing(false); }   // ушли с вкладки — правка закончена
             page = idx;
+            if (idx != PHome) ShowMixer(false);   // открытый микшер не остаётся на «Главной» за спиной
             RefreshPencil();
             ApplyPageExtra();
             if (state == 2) SetTargets();   // у «Главной» своя высота
@@ -3000,7 +3048,7 @@ namespace Kapsula
                 if (curT == null) { curT = new TranslateTransform(); cur.RenderTransform = curT; }
                 cur.IsHitTestVisible = true;
                 cur.Visibility = Visibility.Visible;
-                if (moving) curT.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(dir * 14, 0, TimeSpan.FromMilliseconds(200)) { EasingFunction = SlideEase });
+                if (moving && !Still) curT.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(dir * 14, 0, TimeSpan.FromMilliseconds(200)) { EasingFunction = SlideEase });   // при «Меньше движения» — сразу на месте
                 else { curT.BeginAnimation(TranslateTransform.XProperty, null); curT.X = 0; }
             }
             if (idx != PClip && idx != PNote && idx != PWeather && idx != PChat && idx != PToday) { Keyboard.ClearFocus(); }
@@ -3017,7 +3065,7 @@ namespace Kapsula
             if (moving) CascadeBlocks(idx, 20);
             if (idx == PText) RenderTextPreview();
             if (idx == PSystem) { RenderSystem(); ShowWifi(false); ShowBt(TestBt); RefreshControl(); }   // открытые раньше списки Wi-Fi и Bluetooth не остаются поверх плиток
-            if (idx == PNote) UpdateRing();
+            if (idx == PNote) { ChronoPick(); UpdateRing(); }   // карточка таймера — на том, что идёт: таймер или секундомер
             if (idx == PWeather && weather != null && weather.Error == null) { weatherAnimAt = Environment.TickCount | 1; AnimateWeather(); }
             if (rider != null && state == 2 && RideOn) pages[idx].UpdateLayout();   // зверьки страницы уже на местах — прыгать сразу к ним
             RiderRetarget();   // перескочить к новой вкладке или на место её зверька
@@ -3057,7 +3105,7 @@ namespace Kapsula
         {
             if (volBar == null || homeBoard == null) return;
             double chip = outChip != null && outChip.ActualWidth > 0 ? outChip.ActualWidth : OutChipW;
-            volBar.Resize(Math.Max(60, homeBoard.Find("volume").El.Width - 32 - VolChipW - 40 - chip));
+            volBar.Resize(Math.Max(48, homeBoard.Find("volume").El.Width - 32 - VolChipW - 40 - chip));   // не короче 48: с кнопкой микшера и длинным именем устройства места меньше, а налезать на проценты ползунку нельзя
         }
 
         void ShowOutMenu()
@@ -3151,7 +3199,7 @@ namespace Kapsula
             if (showClips && homeBoard.IsShown("main")) RenderHomeClips();
             if (state == 2) SetTargets();
         }
-        double HomeHeight() { if (homeBoard == null) return PageH; double h = homeBoard.UsedHeight(); return h <= 0 && !homeBoard.Editing ? 46 : h; }        bool homeHadMedia;
+        double HomeHeight() { if (homeBoard == null || mixerOpen) return PageH; double h = homeBoard.UsedHeight(); return h <= 0 && !homeBoard.Editing ? 46 : h; }        bool homeHadMedia;
         // Высота раскрытого острова: «Главная» может быть ниже остальных вкладок
         // Панель подстраивается под содержимое: у «Главной» и «Текста» его меньше, чем у остальных вкладок
         double PageCut() { return page == 0 ? PageH - HomeHeight() : 0; }
@@ -3234,6 +3282,7 @@ namespace Kapsula
             top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(14) });
             top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             mCover = new Border { Width = 84, Height = 84, CornerRadius = new CornerRadius(16), Background = Glass.Fill };
+            CoverOpens(mCover);   // щелчок по обложке — окно плеера вперёд (PlayerGestures.cs)
             top.Children.Add(mCover);
             var names = homeNames = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             mTitle = new TextBlock { Foreground = Fg, FontSize = 16, FontWeight = FontWeights.SemiBold };
@@ -3355,8 +3404,9 @@ namespace Kapsula
             chipRow.Children.Add(volIcon); chipRow.Children.Add(volLabel);
             volSysSeg = VolSeg(((char)0xE7F4).ToString(), "Громкость всей системы", false);
             volPlySeg = VolSeg(((char)0xE8D6).ToString(), "Громкость только плеера", true);
+            volMixSeg = MixerSeg();   // третья — не режим, а микшер: громкость каждой программы (Mixer.cs)
             var segRow = new StackPanel { Orientation = Orientation.Horizontal };
-            segRow.Children.Add(volSysSeg); segRow.Children.Add(volPlySeg);
+            segRow.Children.Add(volSysSeg); segRow.Children.Add(volPlySeg); segRow.Children.Add(volMixSeg);
             volChip = new Border { Background = Glass.Fill, CornerRadius = new CornerRadius(12), Height = 26, Padding = new Thickness(2), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, Child = segRow };
             Ui.Track(volChip);   // дорожка режимов — стеклянная капсула, как у вкладок
             vol.Children.Add(volChip);
@@ -3382,6 +3432,7 @@ namespace Kapsula
             cv.Children.Add(hb.Root);
             homeEmpty.Width = PageW; homeEmpty.Height = 46;
             cv.Children.Add(homeEmpty);
+            cv.Children.Add(BuildMixer());   // микшер открывается на месте блоков (Mixer.cs)
             return cv;
         }
 
@@ -3398,7 +3449,8 @@ namespace Kapsula
             footHint.ToolTip = footHint.Text;
             footHint.ToolTipOpening += delegate(object o, ToolTipEventArgs e) { if (!TextCut(footHint, footHint.ActualWidth + footHint.Margin.Left + footHint.Margin.Right)) e.Handled = true; };   // влезла целиком — подсказка не нужна
             foot.Children.Add(footHint);
-            var clear = clipClearBtn = Btn("Очистить", false, 0, 26, delegate { clips.RemoveAll(delegate(ClipItem c) { return !c.Pinned; }); RenderClips(); });   // ряд конструктора — 26 точек: кнопка выше срезалась бы снизу
+            // картинки, что ещё готовятся в фоне (ClipCook), тоже стираются: скопированы до «Очистить»
+            var clear = clipClearBtn = Btn("Очистить", false, 0, 26, delegate { clips.RemoveAll(delegate(ClipItem c) { return !c.Pinned; }); foreach (ClipJob j in clipJobs) j.Dropped = true; RenderClips(); });   // ряд конструктора — 26 точек: кнопка выше срезалась бы снизу
             clear.HorizontalAlignment = HorizontalAlignment.Right;
             clear.Margin = new Thickness(8, 0, 0, 0);
             Grid.SetColumn(clear, 1);
@@ -3498,6 +3550,30 @@ namespace Kapsula
             homeClipRow.Children.Add(list);
         }
         [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr GetClipboardOwner();
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern uint GetCurrentProcessId();
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, EntryPoint = "QueryFullProcessImageNameW")]
+        static extern bool QueryFullProcessImageName(IntPtr proc, uint flags, StringBuilder path, ref uint size);
+
+        // Путь к exe процесса — у самой системы, без перечисления модулей (MainModule) и без снимка всех процессов
+        // (Process.ProcessName). Хватает «ограниченного» доступа: путь виден и у программ от имени администратора. null — не вышло
+        public static string ProcessExe(uint pid)
+        {
+            IntPtr h = OpenProcess(0x1000, false, pid);   // PROCESS_QUERY_LIMITED_INFORMATION
+            if (h == IntPtr.Zero) return null;
+            try
+            {
+                var sb = new StringBuilder(1024);
+                uint size = (uint)sb.Capacity;
+                return QueryFullProcessImageName(h, 0, sb, ref size) && size > 0 ? sb.ToString(0, (int)size) : null;
+            }
+            finally { CloseHandle(h); }
+        }
+
+        // Источник записей, скопированных из самого острова. До 0.9.8 он назывался «Kapsula» — такие записи в истории
+        // показываются под новым именем (ClipMeta)
+        const string SelfClipSource = "kapsula.txt";
 
         // Из какой программы скопировано: название программы владельца буфера (или активного окна), без заголовков окон
         static string ClipSource()
@@ -3509,11 +3585,14 @@ namespace Kapsula
                 uint pid;
                 Native.GetWindowThreadProcessId(h, out pid);
                 if (pid == 0) return null;
-                var pr = System.Diagnostics.Process.GetProcessById((int)pid);
-                if (pr.Id == System.Diagnostics.Process.GetCurrentProcess().Id) return "Kapsula";
-                string name = null;
-                try { name = pr.MainModule.FileVersionInfo.FileDescription; } catch { }
-                if (string.IsNullOrWhiteSpace(name) || name.Length > 32) name = pr.ProcessName;
+                if (pid == GetCurrentProcessId()) return SelfClipSource;
+                string path = ProcessExe(pid), name = null;
+                if (path != null) try { name = System.Diagnostics.FileVersionInfo.GetVersionInfo(path).FileDescription; } catch { }
+                if (string.IsNullOrWhiteSpace(name) || name.Length > 32)
+                {
+                    if (path != null) name = System.IO.Path.GetFileNameWithoutExtension(path);
+                    else using (var pr = System.Diagnostics.Process.GetProcessById((int)pid)) name = pr.ProcessName;
+                }
                 return name.Trim();
             }
             catch { return null; }
@@ -3522,9 +3601,10 @@ namespace Kapsula
         // «Браузер · 5 мин назад», «Word · вчера, 21:59» — время теми же словами, что и в «Уведомлениях»
         static string ClipMeta(ClipItem it)
         {
-            if (it.At == DateTime.MinValue) return it.Source ?? "";
+            string src = it.Source == "Kapsula" ? SelfClipSource : it.Source;
+            if (it.At == DateTime.MinValue) return src ?? "";
             string when = NotifAgo(it.At);
-            return string.IsNullOrEmpty(it.Source) ? when : it.Source + " · " + when;
+            return string.IsNullOrEmpty(src) ? when : src + " · " + when;
         }
 
         void RenderClips()
@@ -3641,6 +3721,12 @@ namespace Kapsula
             return b;
         }
 
+        // Картинка из буфера, которая ещё готовится в фоне. Under — запись, над которой она ляжет в историю: самая свежая
+        // в момент копирования (или картинка, что готовится перед ней). Dropped — историю очистили, пока она готовилась:
+        // в историю она не ляжет
+        class ClipJob { public ClipItem Item, Under; public BitmapSource Img; public bool Dropped; }
+        List<ClipJob> clipJobs = new List<ClipJob>();   // по очереди, [0] — та, что готовится сейчас
+
         void OnClipboardImage()
         {
             // Картинку положили мы сами по клику из истории — просто поднимаем её наверх.
@@ -3653,32 +3739,105 @@ namespace Kapsula
             pendingSelf = null;
             BitmapSource img = Clipboard.GetImage();
             if (img == null || (long)img.PixelWidth * img.PixelHeight > 40000000) return;
-            // Копия без альфа-канала: у картинок из буфера он часто пустой, и они выходят прозрачными.
-            var copy = new WriteableBitmap(new FormatConvertedBitmap(img, PixelFormats.Bgr24, null, 0));
-            copy.Freeze();
-            if (ShotLike(copy.PixelWidth, copy.PixelHeight)) ShotSeen();   // снимок экрана — зверёк щурится от вспышки
+            // картинку читает фоновый поток — замораживаем (то, что заморозить нельзя, — копией)
+            if (!img.IsFrozen)
+            {
+                if (img.CanFreeze) img.Freeze();
+                else { var own = new WriteableBitmap(img); own.Freeze(); img = own; }
+            }
+            if (ShotLike(img.PixelWidth, img.PixelHeight)) ShotSeen();   // снимок экрана — зверёк щурится от вспышки
             // Windows сообщает об одной скопированной картинке несколько раз — сверяем по отпечатку и не плодим дубли.
-            int stride = copy.PixelWidth * 3;
-            var px = new byte[stride * copy.PixelHeight];
-            copy.CopyPixels(px, stride, 0);
-            uint hash = 2166136261;
-            for (int i = 0; i < px.Length; i += 61) hash = (hash ^ px[i]) * 16777619;
-            string label = "Изображение " + copy.PixelWidth + " × " + copy.PixelHeight;
+            uint hash = ClipHash(img);
+            string label = "Изображение " + img.PixelWidth + " × " + img.PixelHeight;
             ClipItem same = clips.Find(delegate(ClipItem c) { return c.Image != null && c.Hash == hash && c.Text == label; });
             if (same != null) { clips.Remove(same); clips.Insert(0, same); SortClips(); RenderClips(); return; }
-            // В истории держим сжатый PNG и маленькую миниатюру, а не несжатую картинку: скриншот 4K — это десятки мегабайт.
-            byte[] png;
-            using (var ms = new System.IO.MemoryStream())
+            // та же картинка ещё готовится — она и появится, второй раз её не готовим
+            if (clipJobs.Exists(delegate(ClipJob j) { return !j.Dropped && j.Item.Hash == hash && j.Item.Text == label; })) return;
+            // PNG и миниатюра готовятся в фоне: снимок 4K кодируется сотни миллисекунд, и остров всё это время стоял бы.
+            // Откуда и когда скопировано — запоминаем сейчас, а в историю запись ляжет туда, где легла бы сразу
+            var job = new ClipJob { Img = img, Item = new ClipItem { Text = label, Hash = hash, At = DateTime.Now, Source = ClipSource() } };
+            job.Under = clipJobs.Count > 0 ? clipJobs[clipJobs.Count - 1].Item : clips.Find(delegate(ClipItem c) { return !c.Pinned; });
+            clipJobs.Add(job);
+            if (clipJobs.Count == 1) ClipCook(job);
+        }
+
+        // Отпечаток картинки для поиска дублей: размер и до 192 строк, равномерно по высоте, каждая — целиком. Весь кадр
+        // не читается (снимок 4K — это 25 МБ), а строк достаточно часто, чтобы два снимка с разной строкой текста не сошлись.
+        // Строки — без альфа-канала, как и сама запись: одна картинка в разных форматах буфера даёт один отпечаток
+        public static uint ClipHash(BitmapSource img)
+        {
+            var bgr = new FormatConvertedBitmap(img, PixelFormats.Bgr24, null, 0);
+            int w = bgr.PixelWidth, h = bgr.PixelHeight, stride = w * 3;
+            uint hash = 2166136261;
+            hash = (hash ^ (uint)w) * 16777619;
+            hash = (hash ^ (uint)h) * 16777619;
+            int rows = Math.Min(h, 192);
+            var line = new byte[stride];
+            for (int i = 0; i < rows; i++)
             {
-                var enc = new PngBitmapEncoder();
-                enc.Frames.Add(BitmapFrame.Create(copy));
-                enc.Save(ms);
-                png = ms.ToArray();
+                int y = (int)(((long)i * 2 + 1) * h / (2 * rows));
+                bgr.CopyPixels(new Int32Rect(0, y, w, 1), line, stride, 0);
+                for (int j = 0; j < line.Length; j++) hash = (hash ^ line[j]) * 16777619;
             }
-            double k = Math.Min(1, 200.0 / copy.PixelWidth);
-            var thumb = new WriteableBitmap(new TransformedBitmap(copy, new ScaleTransform(k, k)));
-            thumb.Freeze();
-            clips.Insert(0, new ClipItem { Image = thumb, Png = png, Text = label, Hash = hash, At = DateTime.Now, Source = ClipSource() });
+            return hash;
+        }
+
+        // Фоновый поток: PNG и миниатюра одной картинки из буфера. Готовая запись уходит в интерфейс (ClipCooked)
+        void ClipCook(ClipJob job)
+        {
+            var t = new Thread(delegate()
+            {
+                BitmapSource thumb = null;
+                byte[] png = null;
+                try
+                {
+                    // Копия без альфа-канала: у картинок из буфера он часто пустой, и они выходят прозрачными.
+                    var bgr = new FormatConvertedBitmap(job.Img, PixelFormats.Bgr24, null, 0);
+                    // В истории держим сжатый PNG и маленькую миниатюру, а не несжатую картинку: скриншот 4K — это десятки мегабайт.
+                    using (var ms = new System.IO.MemoryStream())
+                    {
+                        var enc = new PngBitmapEncoder();
+                        enc.Frames.Add(BitmapFrame.Create(bgr));
+                        enc.Save(ms);
+                        png = ms.ToArray();
+                    }
+                    double k = Math.Min(1, 200.0 / bgr.PixelWidth);
+                    var small = new WriteableBitmap(new TransformedBitmap(bgr, new ScaleTransform(k, k)));
+                    small.Freeze();
+                    thumb = small;
+                }
+                catch { png = null; thumb = null; }   // как и раньше: не вышло — картинки в истории просто нет
+                finally
+                {
+                    Dispatcher.BeginInvoke(new Action(delegate { ClipCooked(job, thumb, png); }));
+                    EndOwnDispatcher();
+                }
+            });
+            t.SetApartmentState(ApartmentState.STA);
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        // В конце короткого фонового потока. Растры WPF (BitmapSource, RenderTargetBitmap, DrawingVisual…) заводят в потоке
+        // свой диспетчер со скрытым служебным окном; поток кончается — гасим его, иначе окно и память остаются на каждый
+        // такой поток. Свой, а не острова: просто Dispatcher в окне — островной. Нет своего диспетчера — ничего не делает
+        static void EndOwnDispatcher()
+        {
+            System.Windows.Threading.Dispatcher own = System.Windows.Threading.Dispatcher.FromThread(Thread.CurrentThread);
+            if (own != null) own.InvokeShutdown();
+        }
+
+        void ClipCooked(ClipJob job, BitmapSource thumb, byte[] png)
+        {
+            clipJobs.Remove(job);
+            if (clipJobs.Count > 0) ClipCook(clipJobs[0]);   // следующая в очереди
+            if (thumb == null || png == null || job.Dropped) return;   // не вышло или историю уже очистили
+            ClipItem item = job.Item;
+            item.Image = thumb; item.Png = png;
+            // Над записью, что была самой свежей при копировании: скопированное за это время остаётся выше. Свежих записей
+            // тогда не было — под всеми, что появились с тех пор; её саму уже убрали — наверх
+            int at = job.Under == null ? clips.Count : clips.IndexOf(job.Under);
+            clips.Insert(at < 0 ? 0 : at, item);
             SortClips();
             int imgs = 0;
             for (int i = 0; i < clips.Count; i++)
@@ -3924,7 +4083,7 @@ namespace Kapsula
                     // отдельным окном выбранный сайт открывает «↗ В окне» в строке сайтов — второй такой кнопки здесь не нужно
                     chatEmpty.Children.Add(new TextBlock { Text = WebNames[WebIndex()] + " можно открыть отдельным окном кнопкой «↗ В окне» или выбрать в настройках Claude либо Gemini со своим ключом.", Foreground = Faint, FontSize = 11.5, TextAlignment = TextAlignment.Center, TextWrapping = TextWrapping.Wrap, MaxWidth = 440, Margin = new Thickness(0, 6, 0, 12) });
                     var row2 = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
-                    row2.Children.Add(Btn("Настройки…", false, 0, 30, delegate { OpenSettings(); }));
+                    row2.Children.Add(Btn("Настройки…", false, 0, 30, delegate { OpenSettingsFor("chat"); }));   // сразу на «Кто отвечает в чате»
                     chatEmpty.Children.Add(row2);
                 }
                 return;
@@ -3947,7 +4106,7 @@ namespace Kapsula
                 chatEmpty.Children.Add(new TextBlock { Text = "Откроется отдельным окном. Чтобы отвечать прямо здесь, добавьте свой ключ " + Ai.ProviderName + " API.", Foreground = Faint, FontSize = 11.5, TextAlignment = TextAlignment.Center, Margin = new Thickness(0, 6, 0, 12) });
                 var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
                 row.Children.Add(Btn("Открыть Duck.ai", false, 0, 30, delegate { OpenDuckAi(); }));
-                var open = Btn("Свой ключ…", false, 0, 30, delegate { OpenSettings(); });
+                var open = Btn("Свой ключ…", false, 0, 30, delegate { OpenSettingsFor("key"); });   // сразу на строку ключа этой нейросети
                 open.Margin = new Thickness(8, 0, 0, 0);
                 row.Children.Add(open);
                 chatEmpty.Children.Add(row);
@@ -4349,6 +4508,30 @@ namespace Kapsula
             DropDone(files);
         }
 
+        // Значение отметки CanIncludeInClipboardHistory: DWORD, 0 — «в журнал не класть», 1 — «можно». WPF отдаёт такой
+        // формат потоком (MemoryStream), бывает — массивом байтов или числом. Прочитать не вышло — не запоминаем: сама
+        // отметка есть, а пароль в истории хуже пропущенной записи
+        public static bool ClipNoHistory(object v)
+        {
+            try
+            {
+                if (v is int) return (int)v == 0;
+                if (v is uint) return (uint)v == 0;
+                byte[] b = v as byte[];
+                var s = v as System.IO.Stream;
+                if (s != null)
+                {
+                    if (s.CanSeek) s.Position = 0;
+                    b = new byte[4];
+                    int got = 0, n;
+                    while (got < 4 && (n = s.Read(b, got, 4 - got)) > 0) got += n;
+                    if (got < 4) return true;
+                }
+                return b == null || b.Length < 4 || BitConverter.ToInt32(b, 0) == 0;
+            }
+            catch { return true; }
+        }
+
         void SortClips()
         {
             var pinned = clips.FindAll(delegate(ClipItem c) { return c.Pinned; });
@@ -4360,8 +4543,10 @@ namespace Kapsula
         {
             try
             {
-                // Менеджеры паролей помечают так секреты — их не запоминаем.
-                if (Store.Get("clipSecrets") != "0" && (Clipboard.ContainsData("ExcludeClipboardContentFromMonitorProcessing") || Clipboard.ContainsData("Clipboard Viewer Ignore"))) return;   // пароли из менеджеров паролей
+                // Менеджеры паролей помечают так секреты — их не запоминаем. CanIncludeInClipboardHistory = 0 — отметка Windows
+                // «не класть в журнал буфера» (Win+V): её ставят и браузеры для паролей, а история острова — такой же журнал
+                if (Store.Get("clipSecrets") != "0" && (Clipboard.ContainsData("ExcludeClipboardContentFromMonitorProcessing") || Clipboard.ContainsData("Clipboard Viewer Ignore")
+                    || Clipboard.ContainsData("CanIncludeInClipboardHistory") && ClipNoHistory(Clipboard.GetData("CanIncludeInClipboardHistory")))) return;   // пароли из менеджеров паролей
                 if (!Clipboard.ContainsText())
                 {
                     if (Clipboard.ContainsImage()) OnClipboardImage();
@@ -4375,8 +4560,8 @@ namespace Kapsula
                 if (existing != null) clips.Remove(existing); else existing = new ClipItem { Text = t };
                 existing.At = DateTime.Now;
                 string src = self ? null : ClipSource();
-                // Владелец буфера — сама Kapsula: прежний источник записи не перебиваем, «Kapsula» — только у новых
-                if (src != null && (src != "Kapsula" || string.IsNullOrEmpty(existing.Source))) existing.Source = src;
+                // Владелец буфера — сама kapsula.txt: прежний источник записи не перебиваем, «kapsula.txt» — только у новых
+                if (src != null && (src != SelfClipSource || string.IsNullOrEmpty(existing.Source))) existing.Source = src;
                 clips.Insert(0, existing);
                 SortClips();
                 while (clips.Count > 40) { int last = clips.FindLastIndex(delegate(ClipItem c) { return !c.Pinned; }); if (last < 0) break; clips.RemoveAt(last); }
@@ -4617,12 +4802,16 @@ namespace Kapsula
             var right = new Border { Background = Glass.Fill, BorderBrush = Glass.Rim, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(18), Padding = new Thickness(12, 9, 12, 12) };
             var col = new DockPanel();
             right.Child = col;
+            // «Таймер · Секундомер» слева (Chrono.cs), зверёк справа — в своей колонке: широкий шрифт не заводит подписи под него
             var head = new Grid { Height = 20 };
-            head.Children.Add(new TextBlock { Text = "Таймер", Foreground = Dim, FontSize = 11.5, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 0, 0, 0) });
-            ringPet = new PetView(1.3, Ink);   // бежит, пока идёт таймер; на перерыве пьёт чай
+            head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            head.Children.Add(TimerTabs());
+            ringPet = new PetView(1.3, Ink);   // бежит, пока идёт таймер или секундомер; на перерыве пьёт чай
             ringPet.Context = "timer";
             ringPet.Root.HorizontalAlignment = HorizontalAlignment.Right;
             ringPet.Root.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(ringPet.Root, 1);
             head.Children.Add(ringPet.Root);
             DockPanel.SetDock(head, Dock.Top); col.Children.Add(head);
 
@@ -4646,6 +4835,9 @@ namespace Kapsula
                 presets.Children.Add(pc);
             }
             DockPanel.SetDock(presets, Dock.Top); col.Children.Add(presets);
+            timerPresets = presets;
+            var laps = ChronoLapRow();   // в режиме секундомера — на месте минут
+            DockPanel.SetDock(laps, Dock.Top); col.Children.Add(laps);
 
             var start = Btn("Старт", false, double.NaN, 30, delegate
             {
@@ -4659,6 +4851,10 @@ namespace Kapsula
             start.HorizontalAlignment = HorizontalAlignment.Stretch;
             start.Margin = new Thickness(0, 8, 0, 0);
             DockPanel.SetDock(start, Dock.Top); col.Children.Add(start);
+            timerStart = start;
+            var chronoBtns = ChronoButtons();   // в режиме секундомера — на месте «Старта»
+            DockPanel.SetDock(chronoBtns, Dock.Top); col.Children.Add(chronoBtns);
+            if (chronoMode) SetChronoMode(true);   // вкладку строят заново на ходу — карточка остаётся на секундомере
 
             var remGrid = new Grid();
             // Подсказка — колокольчик и пример, который понимает Calc.TryReminder («через …»): «10 мин чай» без «через» он не берёт
@@ -4884,21 +5080,33 @@ namespace Kapsula
             try
             {
                 var range = new System.Windows.Documents.TextRange(noteRich.Document.ContentStart, noteRich.Document.ContentEnd);
-                using (var fs = System.IO.File.Create(NoteFile(FolderId(noteFolder)))) range.Save(fs, DataFormats.XamlPackage);
+                // сначала в память, потом через временный файл (Store.WriteSafe): File.Create обнулял заметку до записи,
+                // и сбой посреди записи оставлял её пустой
+                var ms = new System.IO.MemoryStream();
+                range.Save(ms, DataFormats.XamlPackage);
+                Store.WriteSafe(NoteFile(FolderId(noteFolder)), ms.ToArray());
             }
             catch (Exception ex) { Store.LogError("сохранение заметки", ex); }
         }
 
+        // Заметка пишется через Store.WriteSafe и читается, как настройки (Store.Read): файл не читается (испорчен, пуст
+        // после сбоя питания) — прежняя копия .bak; файла нет — копия, только если подмену оборвали (Store.Interrupted).
+        // Иначе файла нет нарочно: вкладку удалили (её заметка переименована) или она новая — копия не возвращается
         void LoadNoteDoc()
         {
             noteLoading = true;
             try
             {
-                var range = new System.Windows.Documents.TextRange(noteRich.Document.ContentStart, noteRich.Document.ContentEnd);
                 string f = NoteFile(FolderId(noteFolder));
-                if (System.IO.File.Exists(f)) { using (var fs = System.IO.File.OpenRead(f)) range.Load(fs, DataFormats.XamlPackage); }
-                else if (FolderId(noteFolder) == 0 && System.IO.File.Exists(Store.NotePath)) range.Text = System.IO.File.ReadAllText(Store.NotePath, Encoding.UTF8); // заметка из прежней версии
-                else range.Text = "";
+                bool have = System.IO.File.Exists(f);
+                if (have && LoadNoteFrom(f))
+                {
+                    // файл цел, а рядом остался .tmp (WriteSafe не дали его убрать) — убираем: с .bak он выглядел бы оборванной подменой
+                    if (System.IO.File.Exists(f + ".tmp")) { try { System.IO.File.Delete(f + ".tmp"); } catch { } }
+                }
+                else if ((have || Store.Interrupted(f)) && LoadNoteFrom(f + ".bak")) { }
+                else if (!have && FolderId(noteFolder) == 0 && System.IO.File.Exists(Store.NotePath)) NoteRange().Text = System.IO.File.ReadAllText(Store.NotePath, Encoding.UTF8); // заметка из прежней версии
+                else NoteRange().Text = "";
             }
             catch (Exception ex) { Store.LogError("загрузка заметки", ex); }
             noteLoading = false;
@@ -4909,6 +5117,22 @@ namespace Kapsula
                 var ft = folderChips[i].Child as TextBlock;   // во время переименования там поле ввода
                 if (ft != null) ft.Foreground = i == noteFolder ? Fg : Dim;
             }
+        }
+
+        System.Windows.Documents.TextRange NoteRange() { return new System.Windows.Documents.TextRange(noteRich.Document.ContentStart, noteRich.Document.ContentEnd); }
+
+        // Заметка из файла; false — файла нет или он не читается (ошибка — в журнал). Файл открывается, даже если его держат
+        // другие (антивирус, резервное копирование)
+        bool LoadNoteFrom(string path)
+        {
+            try
+            {
+                if (!System.IO.File.Exists(path)) return false;
+                using (var fs = new System.IO.FileStream(path, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete))
+                    NoteRange().Load(fs, DataFormats.XamlPackage);
+                return true;
+            }
+            catch (Exception ex) { Store.LogError("загрузка заметки", ex); return false; }
         }
 
         void SelectFolder(int idx)
@@ -4937,6 +5161,7 @@ namespace Kapsula
         const double RingSize = 84;
         void UpdateRing()
         {
+            if (chronoMode) { UpdateChronoRing(); return; }   // карточка показывает секундомер (Chrono.cs)
             bool running = timerEnd > DateTime.Now;
             if (ringPet != null) ringPet.Mood(timerRinging ? "alarm" : running ? (pomoPhase == 2 ? "tea" : "run") : "idle");
             double frac = running && timerTotal.TotalSeconds > 0 ? Math.Max(0, Math.Min(1, (timerEnd - DateTime.Now).TotalSeconds / timerTotal.TotalSeconds)) : 1;
@@ -4944,6 +5169,13 @@ namespace Kapsula
             ringText.FontSize = ringText.Text.Length > 5 ? 14 : 18;   // с часа «1:59:59» и «10:00:00» мельче: в отверстии кольца (около 66) не ложатся на дугу
             startLabel.Text = running ? "Стоп" : "Старт";
             ringArc.Opacity = running ? 1 : 0.35;
+            DrawRingArc(frac);
+            foreach (Border pc in presetChips) pc.Background = (int)pc.Tag == timerPreset && !running ? Glass.Strong : Glass.Fill;
+        }
+
+        // Дуга кольца от верха по часовой стрелке: frac — доля круга (0…1)
+        void DrawRingArc(double frac)
+        {
             // дуга лежит ровно на серой дорожке: центр круга и её радиус (отступ 3 + половина толщины 3)
             double ang = Math.Min(359.9, 360 * frac) * Math.PI / 180, c = RingSize / 2, r = RingSize / 2 - 6;
             var g = new StreamGeometry();
@@ -4954,7 +5186,6 @@ namespace Kapsula
             }
             g.Freeze();
             ringArc.Data = g;
-            foreach (Border pc in presetChips) pc.Background = (int)pc.Tag == timerPreset && !running ? Glass.Strong : Glass.Fill;
         }
 
         // ------------------------------------------------------ напоминания
@@ -5058,7 +5289,7 @@ namespace Kapsula
             reminders.Sort(delegate(Reminder a, Reminder b) { return a.At.CompareTo(b.At); });
             SaveReminders();
             RenderReminders();
-            System.Media.SystemSounds.Exclamation.Play();
+            if (CoreHub.RemindRoute("reminder", QuietNow) == "card") PlayCue();   // при «Не беспокоить» — карточка без звука
             cardCarryNext = "bell";   // напоминание зверёк приносит с колокольчиком и звонит в него
             // Само напоминание — заголовком (до двух строк), а не тусклой подписью под общим «Напоминание»;
             // несколько — каждое своей строкой, что не влезло — в подсказке. Без текста («через 10 мин») заголовок
@@ -5143,7 +5374,7 @@ namespace Kapsula
             iconRow.Children.Add(wIconHost);
             skyTop.Children.Add(iconRow);
             // строка высотой 60 вместо 69 у шрифта 52: цифры те же, а под город и описание в две строки остаётся место
-            wTemp = new TextBlock { Foreground = Brushes.White, FontSize = 52, FontWeight = FontWeights.Light, Margin = new Thickness(-3, -2, 0, -6), LineStackingStrategy = LineStackingStrategy.BlockLineHeight, LineHeight = 60 };
+            wTemp = new TextBlock { Foreground = Brushes.White, FontSize = 52, FontWeight = FontWeights.Light, Margin = new Thickness(-3, -2, 0, -6), LineStackingStrategy = LineStackingStrategy.BlockLineHeight, LineHeight = 60, FontFamily = BigFont };   // градусы — начертанием Display
             wDesc = new TextBlock { Foreground = Brushes.White, FontSize = 14, FontWeight = FontWeights.SemiBold, LineHeight = 17 };
             Ui.Lines(wDesc, 2);   // «Переменная облачность» — в две строки, а не обрезком
             wFeels = new TextBlock { Foreground = Brushes.White, Opacity = 0.85, FontSize = 11.5, Margin = new Thickness(0, 2, 0, 0) };
@@ -5426,7 +5657,7 @@ namespace Kapsula
         void AnimateWeather()
         {
             if (weather == null || weather.Error != null) return;
-            double t = weatherAnimAt == 0 ? 1 : Math.Min(1, unchecked(Environment.TickCount - weatherAnimAt) / 750.0);
+            double t = weatherAnimAt == 0 || Still ? 1 : Math.Min(1, unchecked(Environment.TickCount - weatherAnimAt) / 750.0);   // «Меньше движения» — сразу итоговые числа
             double e = 1 - Math.Pow(1 - t, 3);
             wTemp.Text = Weather.Temp(Math.Round(weather.Temp * e) + 0.0);
             var ru = System.Globalization.CultureInfo.GetCultureInfo("ru-RU");   // «4,2 м/с» с запятой и в английской Windows
@@ -5470,6 +5701,7 @@ namespace Kapsula
                 Dispatcher.BeginInvoke(new Action(delegate
                 {
                     weatherBusy = false;
+                    weatherNoLink = w != null && w.NoLink;
                     // Не загрузилось (сети ещё нет — после сна, при входе в Windows): пробуем снова через пару минут, а не через полчаса,
                     // и прошлый прогноз не стираем ошибкой
                     bool failed = w == null || w.Error != null;
@@ -5479,22 +5711,73 @@ namespace Kapsula
                         if (expanded && page == PWeather) Toast("", "Нет связи — показан прошлый прогноз", null, -1, null);
                         return;
                     }
-                    weather = w; if (w != null && w.Error == null) weatherSearchOpen = false; RenderWeather(); RenderCompact();
+                    weather = w; if (w != null && w.Error == null) weatherSearchOpen = false;
+                    WeatherNoNet(false);
+                    RenderWeather(); RenderCompact();
                     HubShareWeather();   // новый прогноз — и для других приложений dev.txt (CoreHub.cs)
+                    RainCheck();
                 }));
             });
+        }
+
+        // «Скоро дождь»: прогноз обновился — не пора ли предупредить (Weather.RainSoon). При «Не беспокоить» — тихо
+        // в историю, как события календаря. Когда предупреждали, помнит ключ rainAt: и после перезапуска не чаще раза в три часа
+        void RainCheck()
+        {
+            if (weather == null || weather.Error != null) return;
+            long ticks;
+            DateTime last = long.TryParse(Store.Get("rainAt"), out ticks) && ticks > 0 && ticks <= DateTime.MaxValue.Ticks ? new DateTime(ticks) : DateTime.MinValue;
+            int p = Weather.RainSoon(Store.Get("rainAlert") != "0", Store.Get("cityQuery") != "", weather.RainPrevHour, weather.RainNextHour, weather.Code, last, DateTime.Now);
+            if (p < 0) return;
+            Store.Set("rainAt", DateTime.Now.Ticks.ToString());
+            string title = Weather.RainTitle(weather.CodeNextHour), sub = Weather.RainSub(p);
+            if (CoreHub.RemindRoute("weather", QuietNow) == "history") { Quiet("Погода", title, sub); return; }
+            ShowCardEx(RainArt(Weather.RainArtCode(weather.CodeNextHour), weather.IsDay), null, title, sub, delegate { SetState(2); ShowPage(PWeather); }, null, null, false);
+            HideCardButton();
+            if (state == 3) cardPage = PWeather;   // колёсиком вниз — во вкладку «Погода»
+            cardUntil = Environment.TickCount + 12000;
+        }
+
+        // Значок карточки «Скоро дождь» — цветная погода (WeatherArt) на небе её цвета, картинкой: в карточке он квадратный
+        static ImageSource RainArt(int code, bool day)
+        {
+            Color[] sky = Weather.Sky(code, day);
+            var g = new Grid { Width = 52, Height = 52, Background = new LinearGradientBrush(sky[0], sky[1], 90) };
+            var icon = WeatherArt.Icon(code, day, 36);
+            icon.HorizontalAlignment = HorizontalAlignment.Center; icon.VerticalAlignment = VerticalAlignment.Center;
+            g.Children.Add(icon);
+            g.Measure(new Size(52, 52)); g.Arrange(new Rect(0, 0, 52, 52)); g.UpdateLayout();
+            var rt = new RenderTargetBitmap(104, 104, 192, 192, PixelFormats.Pbgra32);   // вдвое плотнее — чётко и на экране 200%
+            rt.Render(g);
+            rt.Freeze();
+            return rt;
+        }
+
+        // Прогноз не загрузился, потому что не ответил ни один сервис, а Windows говорит, что интернета нет: так и пишем —
+        // без догадок о провайдере и без обещания «через пару минут». Без интернета остров пробует редко (WeatherEvery),
+        // а когда интернет вернётся, прогноз загрузит NetResult (Reactions.cs). render — перерисовать вкладку «Погода»
+        const string WeatherNoNetText = "Нет интернета — прогноз загрузится, когда он появится";
+
+        // Через сколько минут после прошлой попытки снова загружать прогноз (OnTick; после неудачи RefreshWeather сдвигает
+        // прошлую попытку так, что следующая — через пару минут). Обычно раз в полчаса. Раз в три часа — только когда
+        // прошлая попытка сорвалась из-за связи (noLink), а Windows говорит, что интернета нет: когда он вернётся, прогноз
+        // загрузит NetResult. Совсем не пробуем — нельзя: Windows ошибается и пишет «нет интернета» при живой сети (бывает
+        // с VPN и прокси). Удачная загрузка при таком «нет интернета» оставляет обычные полчаса
+        public static int WeatherEvery(bool netKnown, bool netOnline, bool noLink)
+        {
+            return netKnown && !netOnline && noLink ? 3 * 60 : 30;
+        }
+
+        void WeatherNoNet(bool render)
+        {
+            if (weather == null || weather.Error == null || !weather.NoLink || !netKnown || netOnline || weather.Error == WeatherNoNetText) return;
+            weather.Error = WeatherNoNetText;
+            if (render) RenderWeather();
         }
 
         Grid weatherSearch;
         bool weatherSearchOpen;
         StackPanel wfcSwitch;
-
-        static double TempNum(string t)
-        {
-            double v;
-            string c = (t ?? "").Replace("°", "").Replace("−", "-").Trim();
-            return double.TryParse(c, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out v) ? v : double.NaN;
-        }
 
         // Переключатель «Часы / Неделя» и сам прогноз
         void RenderForecast()
@@ -5693,7 +5976,7 @@ namespace Kapsula
             head.Children.Add(btSwitch);
             DockPanel.SetDock(head, Dock.Top);
             btPanel.Children.Add(head);
-            var btFoot = new TextBlock { Text = "Здесь наушники и колонки, уже связанные с компьютером. Клик подключает или отключает.", Foreground = Faint, FontSize = 11.5, Margin = new Thickness(4, 8, 0, 0), TextWrapping = TextWrapping.Wrap };
+            var btFoot = new TextBlock { Text = "Наушники и колонки, связанные с компьютером: клик подключает или отключает. Ниже — другие подключённые устройства, например мышь или геймпад, с зарядом, если они его сообщают.", Foreground = Faint, FontSize = 11.5, Margin = new Thickness(4, 8, 0, 0), TextWrapping = TextWrapping.Wrap };
             DockPanel.SetDock(btFoot, Dock.Bottom);
             btPanel.Children.Add(btFoot);
             btList = new StackPanel();
@@ -5900,7 +6183,15 @@ namespace Kapsula
                 c.BtOn = Radios.Get(false);
                 c.VpnOn = Warp.Status();
                 c.Bt = BtAudio.List();
-                try { foreach (BtBattery.Device bd in BtBattery.Connected()) if (bd.Battery >= 0 && bd.Name != "") c.BtBattery[bd.Name] = bd.Battery; } catch { }
+                try
+                {
+                    foreach (BtBattery.Device bd in BtBattery.Connected())
+                    {
+                        if (bd.Battery >= 0 && bd.Name != "") c.BtBattery[bd.Name] = bd.Battery;
+                        if (!bd.Audio) c.Gadgets.Add(bd);   // мышь, клавиатура, геймпад — в списке Bluetooth под наушниками, с зарядом
+                    }
+                }
+                catch { }
                 Dispatcher.BeginInvoke(new Action(delegate { controlBusy = false; control = c; RenderControl(); }));
             });
         }
@@ -5938,7 +6229,9 @@ namespace Kapsula
             btSwitch.Visibility = control.BtOn == null ? Visibility.Collapsed : Visibility.Visible;
             btSwitchLabel.Text = control.BtOn == true ? "Включён" : "Выключен";
             btList.Children.Clear();
-            if (control.Bt.Count == 0)
+            // мышь, клавиатура, геймпад: подключены, но звука у них нет — отдельными строками под наушниками, с зарядом
+            List<BtBattery.Device> gadgets = control.Gadgets.FindAll(delegate(BtBattery.Device g) { return !control.Bt.Exists(delegate(BtDevice b) { return b.Name == g.Name; }); });
+            if (control.Bt.Count == 0 && gadgets.Count == 0)
             {
                 btList.Children.Add(new TextBlock { Text = control.BtOn == null ? "На этом компьютере нет Bluetooth" : control.BtOn == true ? "Связанных наушников и колонок не найдено" : "Bluetooth выключен", Foreground = Dim, FontSize = 13, TextAlignment = TextAlignment.Center, TextWrapping = TextWrapping.Wrap, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(20, 70, 20, 0) });
                 return;
@@ -5985,6 +6278,43 @@ namespace Kapsula
                     });
                 };
                 btList.Children.Add(b);
+            }
+            foreach (BtBattery.Device gd in gadgets) btList.Children.Add(GadgetRow(gd));
+        }
+
+        // Подключённое устройство без звука: значок по виду, имя и заряд, если устройство его сообщает.
+        // Подключать и отключать его отсюда нечем — строка не нажимается
+        FrameworkElement GadgetRow(BtBattery.Device dev)
+        {
+            var row = new Grid();
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(44) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.Children.Add(new TextBlock { Text = ((char)GadgetGlyph(dev.Kind)).ToString(), FontFamily = Icons, FontSize = 17, Foreground = accent, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center });
+            var name = new TextBlock { Text = dev.Name, Foreground = Fg, FontSize = 13.5, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, ToolTip = dev.Name };
+            Ui.Lines(name, 2);
+            Grid.SetColumn(name, 1); row.Children.Add(name);
+            var status = new TextBlock { Text = dev.Battery >= 0 ? "Подключено · " : "Подключено", Foreground = accent, FontSize = 12, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 16, 0) };
+            if (dev.Battery >= 0)
+            {
+                var pct = new System.Windows.Documents.Run(dev.Battery + "%");   // как у наушников: 20% и меньше — красным
+                if (dev.Battery <= 20) pct.Foreground = RecRed;
+                status.Inlines.Add(pct);
+            }
+            Grid.SetColumn(status, 2); row.Children.Add(status);
+            return new Border { Background = Glass.Fill, BorderBrush = Glass.Rim, BorderThickness = new Thickness(1), CornerRadius = Ui.Row, MinHeight = 48, Padding = new Thickness(0, 5, 0, 5), Margin = new Thickness(0, 0, 0, 6), Child = row };
+        }
+
+        // Значок устройства Bluetooth по его виду (BtBattery.Kind): геймпад, мышь, клавиатура, телефон, иначе — знак Bluetooth
+        public static int GadgetGlyph(string kind)
+        {
+            switch (kind)
+            {
+                case "gamepad": return 0xE7FC;
+                case "mouse": return 0xE962;
+                case "keyboard": return 0xE765;
+                case "phone": return 0xE8EA;
+                default: return 0xE702;
             }
         }
 
@@ -6185,7 +6515,27 @@ namespace Kapsula
 
         // ------------------------------------------------ уведомления Windows
         volatile bool notifStop;
-        bool notifRunning;
+        volatile bool notifRunning;
+        // Windows не дала доступ к уведомлениям: сам остров заново не спрашивает (запрос может показать окно Windows) —
+        // только когда «Уведомления Windows» включат снова
+        volatile bool notifDenied;
+        // Какие уведомления уже видели — в окне, а не в потоке: поток упал и поднялся снова (OnTick), а уведомления, что
+        // пришли в разрыве, всё равно показываются. То, что уже висит в Центре уведомлений, не показываем только при первом
+        // запуске и когда «Уведомления Windows» включают снова (notifPrimed = false)
+        HashSet<uint> notifSeen;
+        volatile bool notifPrimed;
+        // Падения потока подряд и когда было последнее (NotifRetry). Сбрасываются, когда поток прошёл круг без сбоя
+        volatile int notifFails;
+        volatile int notifFailAt;
+
+        // Поднимать ли упавший поток уведомлений снова (OnTick пробует раз в десять секунд). После первого и второго
+        // падения подряд — сразу: служба уведомлений перезапустилась, вызов Windows бросил исключение. После третьего — раз
+        // в полчаса: служба отключена или эта Windows так не умеет, и попытки раз в десять секунд только засоряли бы журнал.
+        // Включили «Уведомления Windows» снова — счёт сначала. fails — падения подряд, sinceFailMs — сколько прошло с последнего
+        public static bool NotifRetry(int fails, int sinceFailMs)
+        {
+            return fails < 3 || sinceFailMs >= 30 * 60 * 1000;
+        }
 
         static T WaitOp<T>(Windows.Foundation.IAsyncOperation<T> op)
         {
@@ -6200,16 +6550,19 @@ namespace Kapsula
             if (notifRunning) { notifStop = false; return; }
             notifRunning = true;
             notifStop = false;
+            bool fresh = notifSeen == null || !notifPrimed;   // заново: то, что уже висит, не показываем
+            if (fresh) notifSeen = new HashSet<uint>();
+            var seen = notifSeen;   // пока поток работает, набор трогает только он
             var t = new Thread(delegate()
             {
-                var seen = new HashSet<uint>();
-                bool first = true;
+                bool first = fresh;
                 try
                 {
                     var listener = Windows.UI.Notifications.Management.UserNotificationListener.Current;
                     var access = WaitOp(listener.RequestAccessAsync());
                     if (access != Windows.UI.Notifications.Management.UserNotificationListenerAccessStatus.Allowed)
                     {
+                        notifDenied = true;
                         Dispatcher.BeginInvoke(new Action(delegate { Toast("", "Windows не дала доступ к уведомлениям", null, -1, null); }));
                         return;
                     }
@@ -6279,10 +6632,17 @@ namespace Kapsula
                                 }));
                             }
                         first = false;
+                        notifPrimed = true;   // круг прошёл: что висело при запуске, уже в seen
+                        notifFails = 0;
                         Thread.Sleep(Banners.PollMs);
                     }
                 }
-                catch (Exception ex) { Store.LogError("уведомления Windows", ex); }
+                catch (Exception ex)
+                {
+                    notifFails = notifFails + 1;
+                    notifFailAt = Environment.TickCount;
+                    Store.LogError("уведомления Windows", ex);
+                }
                 finally { notifRunning = false; }
             });
             t.IsBackground = true;
@@ -6842,7 +7202,7 @@ namespace Kapsula
                 var box = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 14, 0, 0) };
                 box.Children.Add(new TextBlock { Text = "Claude Code не подключён к острову", Foreground = Fg, FontSize = 13, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center });
                 box.Children.Add(new TextBlock { Text = "Тогда здесь будут его сессии, а запросы разрешений и вопросы — карточками на острове.", Foreground = Dim, FontSize = 11.5, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 4, 0, 10), TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, MaxWidth = 420 });
-                var b = Btn("Подключить в настройках", false, 0, 30, delegate { OpenSettings(); });
+                var b = Btn("Подключить в настройках", false, 0, 30, delegate { OpenSettingsFor("claudeCode"); });   // сразу на «Claude Code на острове»
                 b.HorizontalAlignment = HorizontalAlignment.Center;
                 box.Children.Add(b);
                 claudeList.Children.Add(box);
@@ -7850,13 +8210,21 @@ namespace Kapsula
             sb.AppendLine("- Экран: " + (int)SystemParameters.PrimaryScreenWidth + "×" + (int)SystemParameters.PrimaryScreenHeight + ", масштаб " + Math.Round(dpi * 100) + "%, размер острова " + Math.Round(Scale * 100) + "%");
             try
             {
-                string log = System.IO.Path.Combine(Store.Dir, "error.log");
-                if (System.IO.File.Exists(log))
+                // Последние записи журнала — целиком, со стеком, а не обрывок последних строк. Самые старые из них
+                // отбрасываются, если вместе выходит больше 20 тысяч знаков; одна, последняя, остаётся всегда
+                List<string> entries = Store.LastEntries(Store.LogTail(), 6);
+                int total = 0;
+                foreach (string e in entries) total += e.Length;
+                while (entries.Count > 1 && total > 20000) { total -= entries[0].Length; entries.RemoveAt(0); }
+                if (entries.Count > 0)
                 {
-                    string[] lines = System.IO.File.ReadAllLines(log, Encoding.UTF8);
-                    int from = Math.Max(0, lines.Length - 25);
-                    sb.AppendLine().AppendLine("**Последние строки журнала ошибок**").AppendLine("```");
-                    for (int i = from; i < lines.Length; i++) sb.AppendLine(lines[i].Length > 300 ? lines[i].Substring(0, 300) : lines[i]);
+                    sb.AppendLine().AppendLine("**Последние записи журнала ошибок**").AppendLine("```");
+                    foreach (string e in entries)
+                        foreach (string line in e.Split('\n'))
+                        {
+                            string l = line.TrimEnd('\r');
+                            sb.AppendLine(l.Length > 300 ? l.Substring(0, 300) : l);
+                        }
                     sb.AppendLine("```");
                 }
             }
@@ -7974,33 +8342,75 @@ namespace Kapsula
         // Заряд берём у Windows, а если она его не знает и это наушники Apple — из их собственного сигнала.
         void BudsChipRefresh()
         {
-            if (!Earbuds.Enabled) { budsChipPct = -1; return; }
-            if (Demo) { budsChipName = "Наушники"; budsChipPct = 80; BudsChipRender(); return; }   // в демо — выдуманные наушники, свои не опрашиваем
+            bool buds = Earbuds.Enabled;
+            if (!buds) budsChipPct = -1;
+            if (Demo) { if (buds) { budsChipName = "Наушники"; budsChipPct = 80; BudsChipRender(); } return; }   // в демо — выдуманные наушники, свои не опрашиваем
+            // заряд мыши, клавиатуры и геймпада нужен и без «Заряда AirPods и Beats» — тогда Windows спрашиваем реже, раз в полминуты
+            int now = Environment.TickCount;
+            if (!buds && gadgetPollAt != 0 && unchecked(now - gadgetPollAt) < 30000) return;
             if (System.Threading.Interlocked.Exchange(ref budsChipBusy, 1) != 0) return;
+            gadgetPollAt = now | 1;
             System.Threading.ThreadPool.QueueUserWorkItem(delegate
             {
                 string name = ""; int pct = -1;
                 bool any = false; string anyName = "";
+                var gadgets = new List<BtBattery.Device>();
                 try
                 {
                     foreach (BtBattery.Device d in BtBattery.Connected())
                     {
-                        if (!d.Audio) continue;   // телефон, геймпад, клавиатура — не наушники: ни заряд, ни карточку подключения от них не берём
+                        // телефон, геймпад, клавиатура — не наушники: ни заряд, ни карточку подключения от них не берём,
+                        // о заряде мыши и геймпада — своя надпись (GadgetsBattery)
+                        if (!d.Audio) { if (d.Battery >= 0) gadgets.Add(d); continue; }
                         if (!any) { any = true; anyName = d.Name; }
+                        if (pct >= 0) continue;   // заряд наушников уже нашёлся
                         int p = d.Battery;
                         if (p < 0 && (d.Name.IndexOf("AirPods", StringComparison.OrdinalIgnoreCase) >= 0 || d.Name.IndexOf("Beats", StringComparison.OrdinalIgnoreCase) >= 0))
                         {
                             EarbudsState s = Earbuds.Current;
                             if (s != null) p = s.Lowest;
                         }
-                        if (p >= 0) { name = d.Name; pct = p; break; }
+                        if (p >= 0) { name = d.Name; pct = p; }
                     }
                 }
                 catch { }
                 finally { budsChipBusy = 0; }
                 // в карточке — имя тех наушников, чей заряд показан, а не первых попавшихся
-                Dispatcher.BeginInvoke(new Action(delegate { budsChipName = name; budsChipPct = pct; BudsChipRender(); BudsConnection(any, pct >= 0 ? name : anyName, pct); }));
+                Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    if (buds) { budsChipName = name; budsChipPct = pct; BudsChipRender(); BudsConnection(any, pct >= 0 ? name : anyName, pct); }
+                    GadgetsBattery(gadgets);
+                }));
             });
+        }
+
+        // ---- заряд мыши, клавиатуры и геймпада по Bluetooth: на 20% и на 10% — надпись, как у наушников
+        readonly Dictionary<string, int> gadgetWarned = new Dictionary<string, int>();   // о каком пороге уже сказали — по имени устройства
+        int gadgetPollAt;
+
+        void GadgetsBattery(List<BtBattery.Device> list)
+        {
+            foreach (BtBattery.Device d in list)
+            {
+                int was;
+                if (!gadgetWarned.TryGetValue(d.Name, out was)) was = 101;
+                int mark = LowMark(d.Battery, was);
+                gadgetWarned[d.Name] = mark;
+                if (mark >= was || StartingUp()) continue;   // при запуске не предупреждаем: заряд и так виден в списке Bluetooth
+                Toast(((char)GadgetGlyph(d.Kind)).ToString(), Ui.MiddleEllipsis(d.Name, 28) + ": заряд " + d.Battery + "%", null, -1, d.Battery <= 10 ? RecRed : Amber);
+                petLowUntil = Environment.TickCount + 12000;   // зверёк «устаёт» вместе с геймпадом
+            }
+        }
+
+        // Порог предупреждения о заряде: 20% и 10% — по разу на каждый, пока устройство не зарядят выше 25%.
+        // warned — порог, о котором уже сказали (101 — ни о каком); вернулся меньший — пора сказать о нём
+        public static int LowMark(int pct, int warned)
+        {
+            if (pct < 0) return warned;
+            if (pct > 25) return 101;
+            if (pct <= 10) return Math.Min(warned, 10);
+            if (pct <= 20) return Math.Min(warned, 20);
+            return warned;
         }
 
         void BudsChipRender()
@@ -8019,6 +8429,17 @@ namespace Kapsula
             EarbudsState s = Earbuds.Current;
             if (s == null) { AddCmd(Earbuds.Error != null ? "Наушники: " + Earbuds.Error : "Наушников AirPods или Beats рядом не слышно", "наденьте их или откройте футляр", BudsGlyph, null, null); return; }
             AddCmd(s.Model + " — " + s.Text, s.InEar ? "надеты" : "не надеты", BudsGlyph, null, null);
+        }
+
+        // Звук напоминания, задачи, таймера и помодоро — системный звук напоминаний Windows, как у будильников и календаря,
+        // а не «Восклицание» окон с ошибкой. Его громкость — у системных звуков, а сам звук меняется в панели «Звуки».
+        // Такого звука в Windows нет — прежний «Восклицание»
+        public const string CueSound = "Notification.Reminder";
+
+        static void PlayCue()
+        {
+            try { if (Native.PlaySound(CueSound, IntPtr.Zero, Native.SND_ALIAS | Native.SND_ASYNC | Native.SND_NODEFAULT | Native.SND_SYSTEM)) return; } catch { }
+            try { System.Media.SystemSounds.Exclamation.Play(); } catch { }
         }
 
         // Звук, когда Claude Code ждёт решения: карточку можно не заметить, если вы отвернулись от экрана
@@ -8045,7 +8466,9 @@ namespace Kapsula
                 if (!calAnnounced.Add(key)) continue;
                 // место бывает пробелом или адресом в несколько строк (вставлен в Outlook) — одной строкой, без висячего «·»
                 string loc = System.Text.RegularExpressions.Regex.Replace(e.Location ?? "", "\\s+", " ").Trim();
-                ShowCardEx(null, ((char)0xE787).ToString(), e.Subject, Calendar.In(e.Start, now) + (loc.Length > 0 ? " · " + loc : ""), delegate { }, null, null, false);
+                string sub = Calendar.In(e.Start, now) + (loc.Length > 0 ? " · " + loc : "");
+                if (CoreHub.RemindRoute("calendar", QuietNow) == "history") { Quiet("Календарь", e.Subject, sub); return; }   // «Не беспокоить» — тихо в историю
+                ShowCardEx(null, ((char)0xE787).ToString(), e.Subject, sub, delegate { }, null, null, false);
                 HideCardButton();
                 cardUntil = Environment.TickCount + 12000;
                 return;
@@ -8059,7 +8482,8 @@ namespace Kapsula
             List<CalEvent> list = Calendar.Events().FindAll(delegate(CalEvent e) { return e.Start >= now.AddMinutes(-5) && e.Start <= now.AddHours(48); });
             if (list.Count == 0)
             {
-                AddCmd(Calendar.Failed ? "Календарь Windows не открылся" : "На ближайшие два дня событий нет", "календарь Windows", ((char)0xE787).ToString(), null, null);
+                bool feed = Calendar.FeedSet;   // есть календарь по ссылке — события не только из календаря Windows
+                AddCmd(Calendar.Failed ? (feed ? "Календарь не загрузился" : "Календарь Windows не открылся") : "На ближайшие два дня событий нет", feed ? "календарь Windows и по ссылке" : "календарь Windows", ((char)0xE787).ToString(), null, null);
                 return;
             }
             foreach (CalEvent e in list)
@@ -8088,8 +8512,8 @@ namespace Kapsula
             uint pid;
             Native.GetWindowThreadProcessId(Native.GetForegroundWindow(), out pid);
             if (pid == 0) return;
-            string n;
-            try { n = System.Diagnostics.Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant(); } catch { return; }
+            string n = FrontProcName(pid).ToLowerInvariant();   // тот же запомненный ответ, что у HideAppInFront
+            if (n.Length == 0) return;
             bool changed = false;
             if (unreadDiscord > 0 && (n.StartsWith("discord") || n == "vesktop")) { unreadDiscord = 0; changed = true; }
             if (unreadSteam > 0 && n.StartsWith("steam")) { unreadSteam = 0; changed = true; }
@@ -8122,7 +8546,7 @@ namespace Kapsula
         bool PomodoroNext()
         {
             if (pomoPhase == 0) return false;
-            System.Media.SystemSounds.Exclamation.Play();
+            if (CoreHub.RemindRoute("timer", QuietNow) == "card") PlayCue();   // при «Не беспокоить» — без звука
             if (pomoPhase == 1)
             {
                 pomoRounds++;
@@ -8178,7 +8602,7 @@ namespace Kapsula
             using (DrawingContext dc = dv.RenderOpen())
             {
                 dc.DrawRectangle(new LinearGradientBrush(a, b, 45), null, new Rect(0, 0, 96, 96));
-                var ft = new FormattedText(letter, System.Globalization.CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, new Typeface(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal), 50, Brushes.White);
+                var ft = new FormattedText(letter, System.Globalization.CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, new Typeface(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal), 50, Brushes.White, 1.0);
                 dc.DrawText(ft, new Point((96 - ft.Width) / 2, (96 - ft.Height) / 2));
             }
             var rt = new RenderTargetBitmap(96, 96, 96, 96, PixelFormats.Pbgra32);
@@ -8225,6 +8649,53 @@ namespace Kapsula
             t.Start();
         }
 
+        public bool TestNews;   // ключ --newstest: показать карточку «Что нового» без обновления
+
+        // После обновления — один раз на версию — карточка «Что нового» с пунктами из встроенного списка (Updater.News);
+        // у версии без пунктов — короткое «kapsula.txt обновлена до …». Обновление мог поставить и core.txt (без ключа
+        // --updated), поэтому версия сверяется с последней увиденной (Store «seenVersion», Updater.NewsDue). Карточка ждёт
+        // спокойного момента: не поверх игры, открытой панели или другой карточки и не при «Не беспокоить». Не дождалась
+        // за час — покажется при следующем запуске: версия считается увиденной, только когда карточку показали
+        void StartNews()
+        {
+            string cur = Updater.CurrentText;
+            if (!TestNews)
+            {
+                if (!Plain) return;
+                if (!Updater.NewsDue(Store.Get("seenVersion"), cur, Store.Fresh))
+                {
+                    if (Store.Get("seenVersion") == "") Store.Set("seenVersion", cur);   // первый запуск: с этой версией уже знакомятся
+                    return;
+                }
+            }
+            var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(TestNews ? 2.5 : 4) };
+            int tries = 0;
+            t.Tick += delegate
+            {
+                if (!TestNews && (state != 0 || hiddenFs || toastOn || QuietNow))
+                {
+                    if (++tries >= 900) t.Stop();
+                    return;
+                }
+                t.Stop();
+                ShowNews(cur);
+            };
+            t.Start();
+        }
+
+        void ShowNews(string version)
+        {
+            if (!TestNews) Store.Set("seenVersion", version);
+            string[] news = Updater.News(version);
+            if (news == null && TestNews && Updater.LatestNews != null) { version = Updater.LatestNews; news = Updater.News(version); }
+            petGiftUntil = Environment.TickCount + 9000;   // зверёк с подарком
+            string glyph = ((char)0xE896).ToString(), title = "kapsula.txt обновлена до " + version;
+            if (news == null) { Toast(glyph, title, null, -1, null); return; }
+            string url = "https://github.com/" + Updater.Repo + "/releases/tag/v" + version;   // страница выпуска — в вашем браузере
+            ShowCardEx(null, glyph, title, Updater.NewsText(news), delegate { }, "Все изменения", delegate { try { System.Diagnostics.Process.Start(url); } catch { } }, false);
+            cardUntil = Environment.TickCount + 12000;
+        }
+
         void StartIntegrationHints()
         {
             if (!Plain && TestHint == null) return;
@@ -8261,7 +8732,7 @@ namespace Kapsula
             else if (which == "discord")
             {
                 if (TestHint == null) Store.Set("hintDiscord", "1");
-                ShowCardEx(SourceIcon("discord"), "", "Сообщения Discord на острове", "В Vencord включите плагин XSOverlay", delegate { OpenSettings(); }, "Подробнее", delegate { OpenSettings(); }, false);
+                ShowCardEx(SourceIcon("discord"), "", "Сообщения Discord на острове", "В Vencord включите плагин XSOverlay", delegate { OpenSettingsFor("discord"); }, "Подробнее", delegate { OpenSettingsFor("discord"); }, false);   // сразу на «Discord через Vencord»
                 cardUntil = Environment.TickCount + 15000;
             }
         }
@@ -8814,8 +9285,7 @@ namespace Kapsula
         // -------------------------------------------- положение, автоскрытие
         void PlaceWindow()
         {
-            var all = WF.Screen.AllScreens;
-            WF.Screen scr = MonitorIndex >= 0 && MonitorIndex < all.Length ? all[MonitorIndex] : WF.Screen.PrimaryScreen;
+            WF.Screen scr = IslandScreen();   // выбранный монитор, а в режиме «Где активное окно» — тот, куда остров перешёл (Follow.cs)
             onPrimary = scr.Primary;   // верхняя полоса dock.txt — только на главном мониторе (UpdateBar)
             if (detached) { PlaceDetached(false); return; }   // отцеплен — стоит там, где его оставили
             if (GifRec) { Left = -32000; Top = -32000; return; }   // запись сцены (Scenes.cs): окно за краем экрана
@@ -8825,12 +9295,15 @@ namespace Kapsula
         }
         public double TestDY;   // ключ --y: проверочная копия ниже края экрана, чтобы не заслонять основную
 
-        public int MonitorCount { get { return WF.Screen.AllScreens.Length; } }
+        // KAPSULA_TEST_MONITORS — для снимков настроек на компьютере с одним монитором: строка «Монитор» видна
+        public int MonitorCount { get { int n; return Store.Test && int.TryParse(Environment.GetEnvironmentVariable("KAPSULA_TEST_MONITORS"), out n) && n > 0 ? n : WF.Screen.AllScreens.Length; } }
 
         public void SetMonitor(int idx)
         {
+            // «Где активное окно» начинается с того монитора, где остров стоит сейчас: переходит, только когда вы перейдёте
+            if (idx == FollowActive && MonitorIndex != FollowActive) { followScreen = IslandScreen().DeviceName; followTo = followScreen; }
             MonitorIndex = idx;
-            Store.Set("monitor", idx.ToString());
+            Store.Set("monitor", MonitorValue(idx));
             PlaceWindow();
             UpdateBar();
         }
@@ -8854,6 +9327,7 @@ namespace Kapsula
             // Остров не попадает на скриншоты, записи и трансляции.
             ApplyCapture();
             PlaceWindow();
+            ShelfSendInit();   // «Отправить → Полка kapsula.txt»: второй запуск находит остров по метке (ShelfSend.cs)
             if (!GifRec) InitHotkeys();   // запись сцены не занимает сочетания клавиш
             if (ShowNotifications) StartNotifications();
             if (TestChat)
@@ -8914,12 +9388,23 @@ namespace Kapsula
                 t.Tick += delegate
                 {
                     t.Stop();
+                    bool newCard = TestDemoCard == "rain" || TestDemoCard == "mixer" || TestDemoCard == "chrono" || TestDemoCard == "chronopill";
                     if (TestDemoCard == "message") SteamNotify("Марк", "го вечером в кооп?", DemoAvatar("М", Color.FromRgb(0x4F, 0x8D, 0xF7), Tokens.Palette.Purple), delegate { }, "0");
                     else if (TestDemoCard == "invite") SteamInvite("Лена", "Зовёт в игру", DemoAvatar("Л", Color.FromRgb(0xF2, 0x8B, 0x52), Color.FromRgb(0xE8, 0x4A, 0x7A)), "", "");
                     else if (TestDemoCard == "discord") DiscordNotify("Саша", "скинул скрин, глянь", DemoAvatar("С", Color.FromRgb(0x34, 0xC7, 0x8A), Color.FromRgb(0x2A, 0x8F, 0xD8)));
                     else if (TestDemoCard == "achievement") { steamCupNext = true; SteamNotify("Первые шаги", "Достижение · Пиксельный поход", DemoAvatar("★", Color.FromRgb(0xF7, 0xC9, 0x48), Color.FromRgb(0xE0, 0x8A, 0x1E)), delegate { }, null); }
-                    else if (TestCard) ShowCard(null,"", "Отчёт за квартал.pdf", "Загружено · 2,4 МБ", null);   // как настоящая карточка загрузки: имя файла — заголовком
-                    else { ToggleCommand(); cmdBox.Text = TestCmd; }
+                    else if (TestCard && !newCard) ShowCard(null,"", "Отчёт за квартал.pdf", "Загружено · 2,4 МБ", null);   // как настоящая карточка загрузки: имя файла — заголовком
+                    else if (!newCard) { ToggleCommand(); cmdBox.Text = TestCmd; }
+                    // новые части на снимках (--democard): «Скоро дождь», микшер, секундомер на вкладке и в капсуле
+                    if (TestDemoCard == "rain") { ShowCardEx(RainArt(61, true), null, Weather.RainTitle(61), Weather.RainSub(70), null, null, null, false); HideCardButton(); cardUntil = Environment.TickCount + 60000; }
+                    if (TestDemoCard == "mixer") { SetState(2); ShowPage(PHome); ShowMixer(true); }
+                    if (TestDemoCard == "chrono" || TestDemoCard == "chronopill")
+                    {
+                        DateTime now = DateTime.UtcNow;
+                        chrono.Start(now.AddSeconds(-95)); chrono.Lap(now.AddSeconds(-61)); chrono.Lap(now.AddSeconds(-17));
+                        if (TestDemoCard == "chrono") { SetState(2); ShowPage(PNote); ChronoPick(); }
+                        ChronoChanged();
+                    }
                 };
                 t.Start();
             }
@@ -8939,6 +9424,7 @@ namespace Kapsula
             if (TestRider != null) RiderTestScript();
             StartIntegrationHints();
             StartWelcome();
+            StartNews();
             if (TestBuds >= 0) ClaudeAfter(2500, delegate { ShowBudsCard(new EarbudsState { Model = "AirPods Max", Single = TestBuds, At = Environment.TickCount }); });
             if (TestTimerDone) ClaudeAfter(1500, delegate { timerTotal = TimeSpan.FromMinutes(5); timerRinging = true; SetTargets(); TimerDoneCard(); });
             if (TestTray) ClaudeAfter(1500, delegate { tray.ContextMenuStrip.Show((int)(SystemParameters.PrimaryScreenWidth * dpi / 2) - 150, 110); });
@@ -9022,12 +9508,27 @@ namespace Kapsula
 
         void OnClosed(object sender, EventArgs e)
         {
-            if (tray != null) tray.Dispose();
+            // Заметка сохраняется через 700 мс после правки (noteSave). При выходе («Выход», перезапуск после обновления,
+            // закрытие снаружи, конец сеанса) таймер уже не сработает — последнюю правку сохраняем сейчас, пока ничего не
+            // освобождено: документ заметки — обычный объект в памяти, окно для сохранения не нужно
+            if (noteSave != null && noteSave.IsEnabled)
+            {
+                noteSave.Stop();
+                try { SaveNote(); } catch { }
+            }
+            // Значок у часов уходит насовсем. Связь с хабом ещё жива: сигнал семьи (FamilyChanged → ApplyTray) не должен
+            // трогать освобождённый NotifyIcon — у него падает UpdateIcon
+            trayGone = true;
+            var t = tray;
+            tray = null;
+            if (t != null) { try { t.Visible = false; } catch { } t.Dispose(); }
+            CoreHub.Detach();
             watcher.Stop();
             StopBrightnessWatch();
             if (walker != null) try { walker.Close(); } catch { }
             if (hwnd != IntPtr.Zero)
             {
+                ShelfSend.Unmark(hwnd);
                 Native.RemoveClipboardFormatListener(hwnd);
                 foreach (Hot h in Hots) Native.UnregisterHotKey(hwnd, h.Id);
                 notifStop = true;
@@ -9046,13 +9547,100 @@ namespace Kapsula
         IntPtr WndProc(IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled)
         {
             if (msg == Native.WM_CLIPBOARDUPDATE) OnClipboard();
+            // пути из «Отправить → Полка kapsula.txt» (ShelfSend.cs): 1 — второй запуск видит, что остров их взял
+            else if (msg == ShelfSend.WM_COPYDATA) { if (ShelfMessage(l)) { handled = true; return new IntPtr(1); } }
             else if (msg == Native.WM_HOTKEY)
             {
                 int id = w.ToInt32();
                 Hot hk = Hots.Find(delegate(Hot x) { return x.Id == id; });
                 if (hk != null && hk.Run != null) hk.Run();
             }
+            // WM_MOUSEHWHEEL — наклон колёсика или свайп двумя пальцами по тачпаду; сам WPF его не ловит (PlayerGestures.cs)
+            else if (msg == 0x020E) { if (SwipeWheel((short)((w.ToInt64() >> 16) & 0xFFFF))) handled = true; }
+            // Alt+F4, пока остров в фокусе (библиотека, строка, заметка), закрывает только открытое, а не kapsula.txt. Как Esc
+            // (PreviewKeyDown): библиотека закрывается, строка сворачивается, из панели (правка заметки) уходит фокус — и она
+            // сворачивается, как только курсор уйдёт с острова (UpdateHover); закреплённая панель остаётся
+            else if (UserCloseMessage(msg, w))
+            {
+                handled = true;
+                if (state == 5) CloseLibrary(true);
+                else { if (state == 4) SetState(0); Keyboard.ClearFocus(); }
+                SetNoActivate(true);
+            }
+            else if (ScreensMessage(msg, w)) ScreensChanged();
+            else if (AnimationMessage(msg, w)) WindowsAnimationsChanged();
+            else if (msg == Native.WM_SETTINGCHANGE && l != IntPtr.Zero && ThemeMessage(msg, Marshal.PtrToStringUni(l))) ThemeChanged();
             return IntPtr.Zero;
+        }
+
+        // «Закрыть» от самого пользователя: Alt+F4 приходит как WM_SYSCOMMAND с SC_CLOSE (младшие 4 бита — служебные), и
+        // только потом Windows шлёт WM_CLOSE. Закрыть окно снаружи просят сразу WM_CLOSE — это выход (Closing)
+        public static bool UserCloseMessage(int msg, IntPtr w)
+        {
+            return msg == 0x0112 && (w.ToInt64() & 0xFFF0) == 0xF060;
+        }
+
+        // В Windows включили или выключили «Эффекты анимации»: приходит WM_SETTINGCHANGE с SPI_SETCLIENTAREAANIMATION
+        public static bool AnimationMessage(int msg, IntPtr w)
+        {
+            return msg == Native.WM_SETTINGCHANGE && w.ToInt64() == Native.SPI_SETCLIENTAREAANIMATION;
+        }
+
+        // Светлую или тёмную тему Windows переключили: Windows рассылает WM_SETTINGCHANGE со строкой «ImmersiveColorSet»
+        public static bool ThemeMessage(int msg, string area)
+        {
+            return msg == Native.WM_SETTINGCHANGE && area == "ImmersiveColorSet";
+        }
+
+        // Такие сообщения тоже приходят пачкой (одно — от самой Kapsula, SetDarkTheme): тема сверяется, когда они стихнут.
+        // Опрос раз в две секунды (OnTick) остаётся запасным
+        DispatcherTimer themeTimer;
+        void ThemeChanged()
+        {
+            if (themeTimer == null)
+            {
+                themeTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
+                themeTimer.Tick += delegate { themeTimer.Stop(); WinThemeCheck(); GlassSysCheck(); };   // «Эффекты прозрачности» Windows приходят тем же сообщением
+            }
+            themeTimer.Stop();
+            themeTimer.Start();
+        }
+
+        // «Тема как в Windows»: тема Windows сменилась — остров перекрашивается
+        void WinThemeCheck()
+        {
+            if (!FollowWindows) return;
+            bool dark = IsDarkTheme();
+            if (dark != lastWinDark) { lastWinDark = dark; ApplyEffectiveTheme(); }
+        }
+
+        // Экраны поменялись: игра сменила разрешение и вернула его, ноутбук отключили от док-станции, второй монитор
+        // выключили, сдвинули панель задач. Windows сообщает об этом WM_DISPLAYCHANGE и WM_SETTINGCHANGE с SPI_SETWORKAREA
+        public static bool ScreensMessage(int msg, IntPtr w)
+        {
+            return msg == Native.WM_DISPLAYCHANGE || msg == Native.WM_SETTINGCHANGE && w.ToInt64() == Native.SPI_SETWORKAREA;
+        }
+
+        // Такие сообщения приходят пачкой — место острова считается заново, когда они стихнут (300 мс тишины), и не посреди
+        // перетаскивания или перелёта отцепленного острова. Ключ «monitor» не меняется: монитора с этим номером нет —
+        // остров на основном (PlaceWindow), вернётся монитор — вернётся и остров
+        DispatcherTimer screensTimer;
+        void ScreensChanged()
+        {
+            if (screensTimer == null)
+            {
+                screensTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
+                screensTimer.Tick += delegate
+                {
+                    if (dragging || glideOn) return;   // таймер идёт дальше — ещё раз через 300 мс
+                    screensTimer.Stop();
+                    PlaceWindow();
+                    UpdateBar();
+                    SetTargets();   // отцепленный остров: подъём и сдвиг под новую рабочую область
+                };
+            }
+            screensTimer.Stop();
+            screensTimer.Start();
         }
 
         void BuildTray()
@@ -9173,10 +9761,11 @@ namespace Kapsula
             bool w = weather != null && weather.Error == null;
             double sec = (ShowSeconds ? 24 : 0) + (claudeState != 0 && !PetIsCharacter() && !PetDancing() ? 36 : 0) +(unreadDiscord + unreadSteam > 0 ? 26 : 0);   // место под значок Claude Code и счётчик непрочитанного
             if (CallVisible()) return Math.Max(330, compactW);   // имя или канал — до 440
-            if (soonNow != null && timerEnd <= DateTime.Now) return Math.Max(330, compactW);   // «Созвон с командой … 12 мин» — до 460
-            if (GameLoadLine() && timerEnd <= DateTime.Now) return Math.Max(190 + sec, compactW);   // строка нагрузки в игре: ширину посчитала RenderGameLoad
-            if (media.Has && media.Playing) return Math.Max((PillTitle || timerEnd > DateTime.Now ? 350 : (w ? 310 : 270)) + sec, compactW);   // строка песни — до 440
-            if (timerEnd > DateTime.Now) return 240 + sec;
+            bool count = CountOn;   // таймер или секундомер — отсчёт справа (RenderCompactCore)
+            if (soonNow != null && !count) return Math.Max(330, compactW);   // «Созвон с командой … 12 мин» — до 460
+            if (GameLoadLine() && !count) return Math.Max(190 + sec, compactW);   // строка нагрузки в игре: ширину посчитала RenderGameLoad
+            if (media.Has && media.Playing) return Math.Max((PillTitle || count ? 350 : (w ? 310 : 270)) + sec, compactW);   // строка песни — до 440
+            if (count) return 240 + sec;
             return (w ? 220 : 190) + sec;
         }
 
@@ -9396,22 +9985,63 @@ namespace Kapsula
 
         static double Clamp01(double v) { return v < 0 ? 0 : (v > 1 ? 1 : v); }
 
+        // Часы для покадровых перелётов: прыжок зверька-попутчика (RiderPlace), карточка в историю (HeroFrame), окно
+        // плавающего острова (FloatFrame). Environment.TickCount меняется шагами по 15,6 мс, и на мониторе 144–180 Гц
+        // положение стояло бы на месте два кадра из трёх — перелёт шёл рывками. Здесь — доли миллисекунды.
+        static readonly System.Diagnostics.Stopwatch flightClock = System.Diagnostics.Stopwatch.StartNew();
+        public static double NowMs() { return flightClock.Elapsed.TotalMilliseconds; }
+
         // ---- «Матовое стекло». Windows умеет размывать фон только прямоугольником — из-под скруглённой панели торчали
         // бы углы. Поэтому Kapsula сама снимает то, что находится за панелью, сильно уменьшает снимок (это и даёт
         // размытие) и рисует его фоном острова по его же форме. Снимок никуда не сохраняется.
         public bool GlassOn;       // настройка «Матовое стекло»
         Path glassLayer;
         ImageBrush glassBrush;
-        int glassShotAt, glassHideAt;
-        bool glassFailed, glassHide;
+        int glassShotAt, glassHideAt, glassGen;   // glassGen меняется, когда панель закрылась: опоздавший снимок не ставится
+        bool glassFailed, glassHide, glassBusy;   // glassBusy — снимок уже снимается в фоне
+        double glassShotH;                        // до какой высоты панели достаёт нынешний снимок фона
         const double GlassPad = 24;
+        const int GlassEvery = 220;               // фон обновляется четыре-пять раз в секунду
+        // нижний край пляшет под музыку до 16 вниз — GlassWave, с запасом; снимок (GlassTail) берётся ниже панели и на
+        // волну, и на перелёт пружины (у раскрытой панели — до 12), чтобы не переснимать на каждом раскрытии
+        const double GlassWave = 18, GlassTail = 34;
+        // Растры снимка: живут, пока открыта панель, и переиспользуются, пока размер тот же. Пока glassBusy, их трогает
+        // только фоновый поток, иначе — только поток интерфейса
+        System.Drawing.Bitmap glassFull, glassMid, glassSmall;
 
         // Стекло прячет остров от снимков экрана, пока открыта панель. Если остров велено показывать на снимках,
         // стекло не включается: иначе запись экрана (например, оверлей NVIDIA) останавливалась бы на каждое открытие панели.
-        bool GlassActive { get { return GlassWorks(GlassOn, glassFailed, gameLite, ShowInCapture, Capturable); } }
-        public static bool GlassWorks(bool glassOn, bool failed, bool gameLite, bool showInCapture, bool capturable)
+        // Как панели Windows 11, стекло уступает самой Windows: выключены «Эффекты прозрачности» или включена экономия
+        // энергии — панель плотная и экран под ней не снимается. Ключ «glass» при этом не меняется: вернётся прозрачность — вернётся и стекло
+        bool GlassActive { get { return GlassWorks(GlassOn, glassFailed, gameLite, ShowInCapture, Capturable, glassWinOk, glassSaver); } }
+        public static bool GlassWorks(bool glassOn, bool failed, bool gameLite, bool showInCapture, bool capturable, bool winTransparency, bool energySaver)
         {
-            return glassOn && !failed && !gameLite && (!showInCapture || capturable);
+            return glassOn && !failed && !gameLite && (!showInCapture || capturable) && winTransparency && !energySaver;
+        }
+
+        bool glassWinOk = TransparencyOn(), glassSaver = Native.EnergySaver();
+
+        // «Эффекты прозрачности» Windows (Параметры → Персонализация → Цвета). Нет значения — как в Windows: включены
+        static bool TransparencyOn()
+        {
+            try
+            {
+                using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"))
+                    return TransparencyValue(k == null ? null : k.GetValue("EnableTransparency"));
+            }
+            catch { return true; }
+        }
+
+        public static bool TransparencyValue(object v) { return !(v is int) || (int)v != 0; }
+
+        // Раз в две секунды и сразу после сообщения Windows о смене темы: прозрачность и экономию энергии переключили —
+        // стекло пропадает или возвращается, не дожидаясь, пока панель откроют заново
+        void GlassSysCheck()
+        {
+            bool ok = TransparencyOn(), saver = Native.EnergySaver();
+            if (ok == glassWinOk && saver == glassSaver) return;
+            glassWinOk = ok; glassSaver = saver;
+            if (GlassOn) { ApplyEffectiveTheme(); Wake(); }
         }
 
         public void SetGlass(bool on)
@@ -9426,58 +10056,143 @@ namespace Kapsula
         public string TestGlassDump;   // ключ --glassdump: складывать снимки фона в папку, чтобы проверить, что они живые
         int glassDumpN;
 
-        // Снимок фона обновляется около десяти раз в секунду, пока панель открыта. Вызывается и из отрисовки, и по
-        // обычному таймеру: когда панель открыта и неподвижна, отрисовка останавливается, а фон должен жить дальше.
+        // Снимок фона обновляется четыре-пять раз в секунду, пока панель открыта, а если панель вытянулась ниже снятого —
+        // сразу. Вызывается и из отрисовки, и по обычному таймеру: когда панель открыта и неподвижна, отрисовка
+        // останавливается, а фон должен жить дальше.
         void GlassTick()
         {
-            if (!GlassOn || gameLite || glassFailed || !glassHide || glassLayer.Visibility != Visibility.Visible) return;
+            if (!GlassOn || gameLite || glassFailed || !glassWinOk || glassSaver || !glassHide || glassLayer.Visibility != Visibility.Visible) return;
             int now = Environment.TickCount;
             // первый снимок — чуть позже, когда система уже убрала остров из снимков экрана
             bool ready = Capturable || unchecked(now - glassHideAt) > 70;
-            if (ready && (glassShotAt == 0 || unchecked(now - glassShotAt) > 100)) GlassShot();
+            if (ready && GlassDue(glassShotAt, now, GlassNeed(sh.X, sh.Target, BaseH - 20), glassShotH)) GlassShot();
+        }
+
+        // До какой высоты нужен фон: панель сейчас или та, к которой она растёт (перешли на высокую страницу, вырос чат), и
+        // волна края. По цели, а не по нынешней высоте: иначе новый снимок начинался бы, только когда пружина уже вылезла
+        // ниже снятого, и низ панели мигал бы без фона
+        public static double GlassNeed(double h, double target, double max)
+        {
+            return Math.Min(max, Math.Max(h, target) + GlassWave);
+        }
+
+        // Пора ли снимать фон: снимка ещё не было, с прошлого прошло GlassEvery или панель (need) вытянулась ниже снятого
+        // (have) — тогда не ждём, но и не чаще раза в 50 мс. shotAt впереди — пережидаем экран блокировки
+        public static bool GlassDue(int shotAt, int now, double need, double have)
+        {
+            if (shotAt == 0) return true;
+            int since = unchecked(now - shotAt);
+            return since > GlassEvery || need > have + 0.5 && since > 50;
+        }
+
+        // Какую высоту снимать: панель сейчас или та высота, к которой она растёт, — с запасом, но не больше окна. Раньше
+        // снималось всё окно с местом под длинный чат, даже когда панель вдвое ниже
+        public static double GlassShotHeight(double h, double target, double max)
+        {
+            return Math.Min(max, Math.Max(h, target) + GlassTail);
         }
 
         void GlassShot()
         {
-            int now = Environment.TickCount;
             // В проверочном режиме (--capturable) остров виден на снимках и попал бы сюда сам. Тогда фон
-            // снимается один раз, в момент открытия, и дальше не обновляется.
+            // снимается один раз, в момент открытия, на всю высоту окна, и дальше не обновляется.
             bool selfVisible = Capturable;
             if (selfVisible && glassShotAt != 0) return;
-            glassShotAt = now | 1;
+            if (glassBusy) return;   // прошлый снимок ещё снимается
+            glassShotAt = Environment.TickCount | 1;
+            double bx = BaseW / 2 - EW / 2 - GlassPad, bw = EW + 2 * GlassPad;
+            double bh = selfVisible ? BaseH - 20 : GlassShotHeight(sh.X, sh.Target, BaseH - 20);
+            double k = Scale * dpi;
+            int sx = (int)Math.Round((Left + bx * Scale) * dpi), sy0 = (int)Math.Round((Top + sy.X * Scale) * dpi);
+            int sw0 = Math.Max(16, (int)Math.Round(bw * k)), sh0 = Math.Max(16, (int)Math.Round(bh * k));
+            int gen = glassGen;
+            string dump = TestGlassDump;
+            var view = new Rect(bx, 0, bw, bh);
+            glassBusy = true;
+            // Снимок экрана и уменьшение — в фоновом потоке: интерфейс их не ждёт
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                byte[] px = null;
+                int w2 = 0, h2 = 0;
+                Exception err = null;
+                try { px = GlassGrab(sx, sy0, sw0, sh0, dump, out w2, out h2); }
+                catch (Exception ex) { err = ex; }
+                Dispatcher.BeginInvoke(new Action(delegate { GlassDone(gen, px, w2, h2, err, view); }));
+            });
+        }
+
+        // Фоновый поток: снять экран за панелью и уменьшить. Точки маленького снимка — в формате Bgr32
+        byte[] GlassGrab(int x, int y, int w, int h, string dump, out int w2, out int h2)
+        {
+            glassFull = GlassBitmap(glassFull, w, h);
+            using (var gfx = System.Drawing.Graphics.FromImage(glassFull)) gfx.CopyFromScreen(x, y, 0, 0, glassFull.Size);
+            byte[] px = GlassShrink(glassFull, ref glassMid, ref glassSmall);
+            w2 = glassSmall.Width; h2 = glassSmall.Height;
+            if (dump != null && glassDumpN < 60) { try { glassSmall.Save(System.IO.Path.Combine(dump, "g_" + (glassDumpN++).ToString("00") + ".png")); } catch { } }
+            return px;
+        }
+
+        // Два уменьшения подряд: вшестеро и ещё раз, до 1/46, — получается мягкое ровное размытие: чем сильнее уменьшение,
+        // тем сильнее размытие, при 1/46 мелкий узор и текст сливаются в ровные пятна. mid и small переиспользуются, пока
+        // размер тот же. Возвращает точки маленького снимка (Bgr32, строка за строкой без пропусков)
+        public static byte[] GlassShrink(System.Drawing.Bitmap full, ref System.Drawing.Bitmap mid, ref System.Drawing.Bitmap small)
+        {
+            int w = full.Width, h = full.Height;
+            mid = GlassBitmap(mid, Math.Max(8, w / 6), Math.Max(8, h / 6));
+            small = GlassBitmap(small, Math.Max(4, w / 46), Math.Max(4, h / 46));
+            GlassDraw(full, mid);
+            GlassDraw(mid, small);
+            int w2 = small.Width, h2 = small.Height;
+            var data = small.LockBits(new System.Drawing.Rectangle(0, 0, w2, h2), System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
             try
             {
-                double bx = BaseW / 2 - EW / 2 - GlassPad, bw = EW + 2 * GlassPad, bh = BaseH - 20;
-                double k = Scale * dpi;
-                int sx = (int)Math.Round((Left + bx * Scale) * dpi), sy0 = (int)Math.Round((Top + sy.X * Scale) * dpi);
-                int sw0 = Math.Max(16, (int)Math.Round(bw * k)), sh0 = Math.Max(16, (int)Math.Round(bh * k));
-                using (var full = new System.Drawing.Bitmap(sw0, sh0, System.Drawing.Imaging.PixelFormat.Format32bppRgb))
-                {
-                    using (var gfx = System.Drawing.Graphics.FromImage(full)) gfx.CopyFromScreen(sx, sy0, 0, 0, full.Size);
-                    // два уменьшения подряд: вчетверо и ещё вчетверо — получается мягкое ровное размытие
-                    // чем сильнее уменьшение, тем сильнее размытие: при 1/46 мелкий узор и текст сливаются в ровные пятна
-                    int w1 = Math.Max(8, sw0 / 6), h1 = Math.Max(8, sh0 / 6), w2 = Math.Max(4, sw0 / 46), h2 = Math.Max(4, sh0 / 46);
-                    using (var mid = new System.Drawing.Bitmap(w1, h1, System.Drawing.Imaging.PixelFormat.Format32bppRgb))
-                    using (var small = new System.Drawing.Bitmap(w2, h2, System.Drawing.Imaging.PixelFormat.Format32bppRgb))
-                    {
-                        using (var g1 = System.Drawing.Graphics.FromImage(mid)) { g1.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBilinear; g1.DrawImage(full, 0, 0, w1, h1); }
-                        using (var g2 = System.Drawing.Graphics.FromImage(small)) { g2.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBilinear; g2.DrawImage(mid, 0, 0, w2, h2); }
-                        if (TestGlassDump != null && glassDumpN < 60) { try { small.Save(System.IO.Path.Combine(TestGlassDump, "g_" + (glassDumpN++).ToString("00") + ".png")); } catch { } }
-                        var data = small.LockBits(new System.Drawing.Rectangle(0, 0, w2, h2), System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
-                        try
-                        {
-                            var src = BitmapSource.Create(w2, h2, 96, 96, PixelFormats.Bgr32, null, data.Scan0, data.Stride * h2, data.Stride);
-                            src.Freeze();
-                            glassBrush.ImageSource = src;
-                        }
-                        finally { small.UnlockBits(data); }
-                    }
-                }
-                glassBrush.Viewport = new Rect(bx, 0, bw, bh);
+                var px = new byte[w2 * 4 * h2];
+                for (int r = 0; r < h2; r++) Marshal.Copy(data.Scan0 + r * data.Stride, px, r * w2 * 4, w2 * 4);
+                return px;
             }
+            finally { small.UnlockBits(data); }
+        }
+
+        static void GlassDraw(System.Drawing.Bitmap from, System.Drawing.Bitmap to)
+        {
+            using (var g = System.Drawing.Graphics.FromImage(to))
+            {
+                g.Clear(System.Drawing.Color.Black);   // растр переиспользуется: края уменьшения ложатся на чёрное, как на новом
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBilinear;
+                g.DrawImage(from, 0, 0, to.Width, to.Height);
+            }
+        }
+
+        static System.Drawing.Bitmap GlassBitmap(System.Drawing.Bitmap old, int w, int h)
+        {
+            if (old != null && old.Width == w && old.Height == h) return old;
+            if (old != null) old.Dispose();
+            return new System.Drawing.Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
+        }
+
+        // Снимок готов — в интерфейсе
+        void GlassDone(int gen, byte[] px, int w2, int h2, Exception err, Rect view)
+        {
+            glassBusy = false;
+            // панель закрылась, пока снимали, — снимок опоздал
+            if (gen != glassGen || glassLayer.Visibility != Visibility.Visible) { if (!glassHide) GlassFree(); return; }
             // Экран блокировки или окно UAC: снять экран нельзя, но это ненадолго — пропускаем кадр и пробуем через полторы секунды
-            catch (System.ComponentModel.Win32Exception) { glassShotAt = unchecked(now + 1500) | 1; }
-            catch (Exception ex) { glassFailed = true; Store.LogError("матовое стекло", ex); }
+            if (err is System.ComponentModel.Win32Exception) { glassShotAt = unchecked(Environment.TickCount + 1500) | 1; return; }
+            if (err != null) { glassFailed = true; GlassFree(); Store.LogError("матовое стекло", err); return; }
+            var src = BitmapSource.Create(w2, h2, 96, 96, PixelFormats.Bgr32, null, px, w2 * 4);
+            src.Freeze();
+            glassBrush.ImageSource = src;
+            glassBrush.Viewport = view;
+            glassShotH = view.Height;
+        }
+
+        // Растры снимка не держим, пока панель закрыта. Пока снимок снимается, они заняты — тогда освободит GlassDone
+        void GlassFree()
+        {
+            if (glassBusy) return;
+            if (glassFull != null) { glassFull.Dispose(); glassFull = null; }
+            if (glassMid != null) { glassMid.Dispose(); glassMid = null; }
+            if (glassSmall != null) { glassSmall.Dispose(); glassSmall = null; }
         }
 
         void ApplyFrame()
@@ -9560,6 +10275,8 @@ namespace Kapsula
             {
                 glassLayer.Visibility = Visibility.Collapsed; glassShotAt = 0;
                 glassBrush.ImageSource = null;   // следующий раз начнём с чистого фона, а не со старой картинки
+                glassGen++; glassShotH = 0;      // снимок, что ещё снимается, уже не нужен
+                GlassFree();
                 if (glassHide) { glassHide = false; ApplyCapture(); }
             }
 
@@ -9624,6 +10341,7 @@ namespace Kapsula
             if (s == 3) { cardFlow = false; CardContentBack(); }
             if (s != 2) HeroEnd();
             state = s;
+            if (s != 2) ShowMixer(false);   // панель закрылась — микшер тоже: программы опрашиваются, только пока его видно
             if (wasCmd && s != 4)
             {
                 dictating = false;
@@ -9670,8 +10388,8 @@ namespace Kapsula
             FrameworkElement cur = pages[page];
             var t = cur.RenderTransform as TranslateTransform;
             if (t == null) { t = new TranslateTransform(); cur.RenderTransform = t; }
-            t.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(ReducedMotion ? 0 : 12, 0, TimeSpan.FromMilliseconds(380)) { EasingFunction = SlideEase });
-            cur.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(ReducedMotion ? 160 : 300)) { EasingFunction = SlideEase });
+            t.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(Still ? 0 : 12, 0, TimeSpan.FromMilliseconds(380)) { EasingFunction = SlideEase });
+            cur.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(Still ? 160 : 300)) { EasingFunction = SlideEase });
             CascadeBlocks(page, 60);
         }
 
@@ -9768,6 +10486,85 @@ namespace Kapsula
             }
         }
 
+        // ---- щелчки сквозь тень. Окно острова слоёное: Windows отдаёт ему мышь в каждой точке, где оно хоть чуть-чуть
+        // непрозрачно, — и на тени вокруг капсулы тоже (IsHitTestVisible тут ничего не меняет). Поэтому, пока курсор не над
+        // самим островом (его формой с ушами плюс 2 точки) и не над зверьком-попутчиком, окно пропускает мышь насквозь
+        // (WS_EX_TRANSPARENT): щелчок по вкладке браузера под капсулой доходит до браузера. Над островом окно снова ловит
+        // мышь — наведение, колёсико, файл на полку, кнопки и поля ввода работают как раньше. Флаг меняется только при смене
+        // состояния. Раз в опрос (OnPoll): пока окно пропускает мышь, само оно не узнает, что курсор вернулся.
+        // Ограничение — сенсорный экран: при касании курсор прыгает в точку касания уже во время нажатия, а опрос узнаёт об
+        // этом только через 33–100 мс. Если до касания курсор был в стороне, первое касание капсулы уходит окну под ней,
+        // остров раскрывается со второго. Запас у края (HitMargin) тут не помогает — курсор подходит не постепенно.
+        // С мышью и пером так бывает, только если курсор издалека одним рывком прилетел на капсулу и щёлкнул быстрее
+        // опроса: вдали от острова опрос идёт 10 раз в секунду (CalmCheck), и щелчок в первые 100 мс после прилёта уходит
+        // окну под капсулой. Файлу, который тащат, это не грозит: пока кнопка зажата, опрос частый и вдали (CalmCheck).
+        // Совсем без опроса мышь поймала бы только ловушка мыши на всю систему (WH_MOUSE_LL) — её остров не ставит:
+        // каждое движение мыши в Windows ждало бы его поток
+        bool passMouse;
+        static readonly Pen HitEdge = HitEdgePen();
+        const double HitMargin = 2;
+
+        static Pen HitEdgePen()
+        {
+            var p = new Pen(Brushes.Black, 2 * HitMargin);
+            p.Freeze();
+            return p;
+        }
+
+        void PassMouseTick()
+        {
+            if (hwnd == IntPtr.Zero) return;
+            bool pass = PassMouse(passMouse, MouseOverIsland(), MouseHeld());
+            if (pass == passMouse) return;
+            passMouse = pass;
+            long ex = Native.GetWindowLongPtr(hwnd, Native.GWL_EXSTYLE).ToInt64();
+            ex = pass ? ex | Native.WS_EX_TRANSPARENT : ex & ~Native.WS_EX_TRANSPARENT;
+            Native.SetWindowLongPtr(hwnd, Native.GWL_EXSTYLE, new IntPtr(ex));
+        }
+
+        // Зажата ли кнопка мыши — левая или правая: кнопки бывают переставлены
+        static bool MouseHeld()
+        {
+            return (GetAsyncKeyState(0x01) & 0x8000) != 0 || (GetAsyncKeyState(0x02) & 0x8000) != 0;
+        }
+
+        // Пропускать ли мышь насквозь. Над островом — нет. Мимо — да, но начатое на острове с зажатой кнопкой (тянут остров
+        // или ползунок, выделяют текст) не обрывается: насквозь окно станет, когда кнопку отпустят. Наоборот можно всегда:
+        // файл, который тащат из Проводника, ловится, как только курсор с ним дошёл до острова
+        public static bool PassMouse(bool passing, bool over, bool held)
+        {
+            if (over) return false;
+            return passing || !held;
+        }
+
+        bool MouseOverIsland()
+        {
+            if (Mouse.Captured != null) return true;   // мышь захвачена (ползунок, перетаскивание острова) — она остаётся у окна
+            if (!root.IsHitTestVisible) return false;  // отцепленный остров растворился
+            Native.POINT pt;
+            if (!Native.GetCursorPos(out pt) || PresentationSource.FromVisual(root) == null) return true;
+            // в координатах формы — через сам WPF: остров масштабирован (Scale) и ещё сдвинут вверх, когда уехал за край (slide)
+            if (OverShape(shape.Data, root.PointFromScreen(new Point(pt.X, pt.Y)))) return true;
+            // попутчик сидит на нижнем краю или летит — лапки свисают за форму, а его можно погладить и ткнуть
+            Rect r;
+            if (rider != null && rOut && rider.Root.Visibility == Visibility.Visible && FigureRect(rider, out r))
+            {
+                r.Inflate(HitMargin, HitMargin);
+                if (r.Contains(pt.X / dpi, pt.Y / dpi)) return true;
+            }
+            return false;
+        }
+
+        // Точка p над формой g или не дальше двух точек от её края
+        public static bool OverShape(Geometry g, Point p)
+        {
+            if (g == null || g.IsEmpty()) return false;
+            Rect b = g.Bounds;
+            b.Inflate(HitMargin, HitMargin);
+            if (!b.Contains(p)) return false;   // курсор далеко — самая частая и самая дешёвая проверка
+            return g.FillContains(p) || g.StrokeContains(HitEdge, p);
+        }
+
         // ----------------------------------------------------------- отрисовка
         void Toast(string glyph, string text, string right, double value, Brush glyphBrush)
         {
@@ -9841,8 +10638,11 @@ namespace Kapsula
 
         void RenderCompact()
         {
-            cMarqOn = false; compactW = 0; cTextTip = null; cRightTip = null;
-            RenderCompactCore();
+            cMarqOn = false; compactW = 0; cTextTip = null; cRightTip = null; compactTrack = false;
+            compactRendering = true;
+            try { RenderCompactCore(); }
+            finally { compactRendering = false; }
+            SyncEq();   // полоски эквалайзера — по тому, чем кончилась отрисовка
             // Бегущую строку показываем или прячем один раз за отрисовку: каждое переключение начинало бы её сначала
             cMarq.Root.Visibility = cMarqOn ? Visibility.Visible : Visibility.Collapsed;
             SetTip(cText, cTextTip); SetTip(cMarq.Root, cTextTip); SetTip(cRight, cRightTip);
@@ -9855,7 +10655,8 @@ namespace Kapsula
         void RenderCompactCore()
         {
             bool playing = media.Has && media.Playing;
-            bool timing = timerEnd > DateTime.Now;
+            bool timerOn = timerEnd > DateTime.Now;
+            bool timing = timerOn || chrono.Running;   // таймер или секундомер (Chrono.cs): отсчёт справа, как у таймера
             cBar.Root.Visibility = Visibility.Collapsed;
             cBar.Root.Margin = new Thickness(0); if (dlLane != null) dlLane.Visibility = Visibility.Collapsed;   // курьер сам остановится на следующем кадре
             cText.Visibility = Visibility.Visible;
@@ -10011,6 +10812,7 @@ namespace Kapsula
             // «Нагрузка в игре»: поверх игры вместо часов и трека — процессор, видеокарта и память одной строкой (CoreHub.cs).
             // Надпись, запись, загрузка, звонок, встреча и таймер важнее — они выше и показываются как обычно
             if (GameLoadLine() && !timing) { RenderGameLoad(); return; }
+            compactTrack = playing;   // дальше капсула показывает играющий трек (обложка, название или полоса) — его и листает жест вбок
             // Без музыки и таймера: часы по центру, погода — справа, а не одной строкой посередине
             bool weatherRight = !playing && !timing && weather != null && weather.Error == null;
             if (weatherRight) cText.Text = DateTime.Now.ToString(ShowSeconds ? "HH:mm:ss" : "HH:mm"); else SetClock(cText);
@@ -10027,7 +10829,13 @@ namespace Kapsula
                 return;
             }
 
-            if (timing) { cRight.Visibility = Visibility.Visible; cRight.Text = Fmt(timerEnd - DateTime.Now); cRight.Foreground = accent; }
+            if (timing)
+            {
+                cRight.Visibility = Visibility.Visible; cRight.Foreground = accent;
+                // идут оба — таймер важнее; секундомер — счёт вверх, круги в подсказке
+                if (timerOn) cRight.Text = Fmt(timerEnd - DateTime.Now);
+                else { cRight.Text = Chrono.Text(chrono.Elapsed(DateTime.UtcNow)); cRightTip = ChronoTip(); }
+            }
             else if (weatherRight)
             {
                 cRight.Visibility = Visibility.Visible; cRight.Foreground = Fg;
@@ -10122,27 +10930,7 @@ namespace Kapsula
         // ---- плавная смена трека: текст уезжает и выезжает с другой стороны, обложка перетекает в новую
         int trackDir = 1, trackDirAt;
 
-        void SwapTrackText(TextBlock tb, string text)
-        {
-            if ((tb.Tag as string ?? tb.Text) == text) return;
-            tb.Tag = text;
-            if (!tb.IsVisible || tb.Text.Trim().Length == 0) { tb.BeginAnimation(UIElement.OpacityProperty, null); tb.Opacity = 1; tb.Text = text; return; }
-            var tt = tb.RenderTransform as TranslateTransform;
-            if (tt == null) { tt = new TranslateTransform(); tb.RenderTransform = tt; }
-            double d = (unchecked(Environment.TickCount - trackDirAt) < 4000 ? trackDir : 1) * 12;
-            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-            var fadeOut = new DoubleAnimation(0, TimeSpan.FromMilliseconds(120));
-            fadeOut.Completed += delegate
-            {
-                tb.Text = tb.Tag as string ?? text;
-                tb.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(220)) { EasingFunction = ease });
-                tt.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(d, 0, TimeSpan.FromMilliseconds(300)) { EasingFunction = ease });
-            };
-            tb.BeginAnimation(UIElement.OpacityProperty, fadeOut);
-            tt.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(-d, TimeSpan.FromMilliseconds(120)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn } });
-        }
-
-        // То же для бегущей строки: сдвигом самого текста управляет она, поэтому гасим и сдвигаем её целиком,
+        // Бегущая строка: сдвигом самого текста управляет она, поэтому гасим и сдвигаем её целиком,
         // а с новым текстом она начинает сначала
         void SwapMarquee(Marquee m, string text)
         {
@@ -10153,7 +10941,7 @@ namespace Kapsula
             if (!r.IsVisible || tb.Text.Trim().Length == 0) { r.BeginAnimation(UIElement.OpacityProperty, null); r.Opacity = 1; tb.Text = text; m.Restart(); return; }
             var tt = r.RenderTransform as TranslateTransform;
             if (tt == null) { tt = new TranslateTransform(); r.RenderTransform = tt; }
-            double d = (unchecked(Environment.TickCount - trackDirAt) < 4000 ? trackDir : 1) * 12;
+            double d = Still ? 0 : (unchecked(Environment.TickCount - trackDirAt) < 4000 ? trackDir : 1) * 12;   // при «Меньше движения» — только гаснет и проявляется
             var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
             var fadeOut = new DoubleAnimation(0, TimeSpan.FromMilliseconds(120));
             fadeOut.Completed += delegate
@@ -10187,6 +10975,7 @@ namespace Kapsula
             {
                 apply();
                 b.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0.15, 1, TimeSpan.FromMilliseconds(260)) { EasingFunction = ease });
+                if (Still) return;   // «Меньше движения» — новая обложка только проявляется, не вырастает
                 var pop = new DoubleAnimation(0.94, 1, TimeSpan.FromMilliseconds(Tokens.Motion.BaseMs)) { EasingFunction = new ExponentialEase { Exponent = 7, EasingMode = EasingMode.EaseOut } };   // быстрый вход Windows 11, без отскока
                 st.BeginAnimation(ScaleTransform.ScaleXProperty, pop);
                 st.BeginAnimation(ScaleTransform.ScaleYProperty, pop);
@@ -10220,6 +11009,9 @@ namespace Kapsula
                 string namesTip = media.Title + (noArtist ? "" : "\n" + media.Artist);
                 SetTip(homeNames, namesTip);
                 SetTip(miniNames, namesTip);
+                string coverTip = "Открыть " + MediaWatcher.DisplayName(media.Source);   // щелчок по обложке (CoverOpens)
+                SetTip(mCover, coverTip);
+                SetTip(nCover, coverTip);
                 // после нажатия значок уже переключён — 1,2 с не откатываем его назад, пока плеер выполняет команду
                 bool showPlaying = unchecked(Environment.TickCount - playClickAt) < 1200 ? playClickWant : media.Playing;
                 mPlayGlyph.Text = showPlaying ? "" : "";
@@ -10292,20 +11084,40 @@ namespace Kapsula
                 if (lyricsKey != null) { lyricsKey = null; HoldLyrics(); }   // плеер мог пропасть на миг между треками — не сужаемся сразу
                 if (state == 1 && ForceOpen == -1) SetState(0);
             }
+            RenderCompact();   // там же полоски эквалайзера: качаются или стоят (SyncEq)
+            RenderHomeLive();
+            SetTargets();
+        }
+
+        // Полоски эквалайзера качаются, только пока их видно и музыка играет. Запускаются один раз — когда стали видны
+        // при музыке или музыка пошла при видных полосках; спрятали или пауза — останавливаются. Обновления плеера
+        // (у некоторых — раз в секунду: в подписи трека есть позиция) их больше не перезапускают с начала.
+        // Бесконечная анимация держит кадры WPF, пока идёт, — поэтому и 30 кадров в секунду: полоскам больше не нужно.
+        void SyncEq()
+        {
+            if (eq == null) return;
+            int act = EqStep(eqRunning, eq.IsVisible, media.Has && media.Playing);
+            if (act == 0) return;
+            eqRunning = act > 0;
             double[] ms = { 420, 300, 520, 360 };
             for (int i = 0; i < eq.Children.Count; i++)
             {
                 var st = (ScaleTransform)((Rectangle)eq.Children[i]).RenderTransform;
-                if (media.Has && media.Playing)
+                if (act > 0)
                 {
-                    var a = new DoubleAnimation(0.22, 1, TimeSpan.FromMilliseconds(ms[i])) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut }, BeginTime = TimeSpan.FromMilliseconds(i * 90) };
+                    var a = new DoubleAnimation(0.22, 1, TimeSpan.FromMilliseconds(ms[i % ms.Length])) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut }, BeginTime = TimeSpan.FromMilliseconds(i * 90) };
+                    Timeline.SetDesiredFrameRate(a, 30);
                     st.BeginAnimation(ScaleTransform.ScaleYProperty, a);
                 }
                 else st.BeginAnimation(ScaleTransform.ScaleYProperty, null);
             }
-            RenderCompact();
-            RenderHomeLive();
-            SetTargets();
+        }
+
+        // Что делать с полосками: 1 — запустить, -1 — остановить, 0 — ничего (уже качаются или уже стоят)
+        public static int EqStep(bool running, bool visible, bool playing)
+        {
+            bool want = visible && playing;
+            return want == running ? 0 : want ? 1 : -1;
         }
 
         void RenderHomeLive()
@@ -10340,12 +11152,12 @@ namespace Kapsula
         bool volPlayer;
         TextBlock volIcon, volLabel;
         Border volChip;
-        const double VolChipW = 60;
+        const double VolSegW = 24, VolChipW = 3 * VolSegW + 8;   // три кнопки на дорожке: вся система, плеер, микшер
         Border volSysSeg, volPlySeg;
 
         Border VolSeg(string glyph, string tip, bool player)
         {
-            var b = new Border { Width = 26, Height = 22, CornerRadius = new CornerRadius(11), Background = Brushes.Transparent, Cursor = Cursors.Hand, ToolTip = tip,
+            var b = new Border { Width = VolSegW, Height = 22, CornerRadius = new CornerRadius(11), Background = Brushes.Transparent, Cursor = Cursors.Hand, ToolTip = tip,
                 Child = new TextBlock { Text = glyph, FontFamily = Icons, FontSize = 11.5, Foreground = Dim, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } };
             b.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e) { e.Handled = true; if (volPlayer != player) ToggleVolMode(); };
             return b;
@@ -10498,7 +11310,7 @@ namespace Kapsula
             if (v < 0) { miniVolText.Text = "—"; return; }
             miniVolBar.Set(v);
             miniVolText.Text = Math.Round(v * 100) + "%";
-            miniVolIcon.Text = ((char)(v <= 0.001 ? 0xE74F : v < 0.34 ? 0xE993 : v < 0.67 ? 0xE994 : 0xE995)).ToString();
+            miniVolIcon.Text = ((char)VolGlyph(v, false)).ToString();
             miniVolIcon.Foreground = player ? (Brush)accent : Dim;
             string tip = player ? "Громкость: " + MediaWatcher.DisplayName(media.Source) : "Громкость всей системы (у плеера нет своего звука)";
             miniVolIcon.ToolTip = tip; miniVolBar.Root.ToolTip = tip;
@@ -10513,6 +11325,7 @@ namespace Kapsula
 
         void OnWheel(object sender, MouseWheelEventArgs e)
         {
+            swipe.Vertical(e.Delta, Environment.TickCount);   // косой жест по тачпаду — громкость, а не смена трека (TrackSwipe)
             if (WheelMuted(wheelMuteUntil, Environment.TickCount)) { e.Handled = true; return; }   // хвост жеста над карточкой
             if (CardWheel(e)) { e.Handled = true; return; }   // над карточкой: вниз — в панель, вверх — смахнуть
             // Ctrl + колёсико над капсулой или мини-плеером — яркость экрана
@@ -10528,6 +11341,8 @@ namespace Kapsula
             }
             if (!expanded || page != 0) return;
             if (tabHost != null && tabHost.IsMouseOver) return;   // над вкладками колёсико листает их (tabHost.MouseWheel), а не крутит громкость
+            // в микшере — громкость программы под курсором; мимо строк колёсико листает список
+            if (mixerOpen) { if (MixerWheel(e.Delta)) e.Handled = true; return; }
             // колёсико крутит то, что выбрано на «Главной»: громкость плеера или общую
             bool player = volPlayer && AppVolume.Get(PlayerKey()) >= 0;
             double v = player ? AppVolume.Get(PlayerKey()) : Audio.GetVolume();
@@ -10915,30 +11730,39 @@ namespace Kapsula
         }
 
         // -------------------------------------------------------------- таймеры
+        // Игра или видео на весь экран впереди — по общему правилу семьи (DevTxt.FullScreen из Family.cs): окно ровно на весь
+        // свой монитор, без заголовка и рамки и не развёрнутое; слои поверх экрана, спрятанные системой окна и окна приложений
+        // dev.txt — не в счёт. Так же решают core.txt и остальные: развёрнутый Steam или Discord без заголовка игрой не считается.
+        // Своё тут одно: прячемся только от окна на том же мониторе, где стоит остров (а не обязательно на основном)
         bool FullscreenAppInFront()
         {
+            if (!DevTxt.FullScreen.Ahead()) return false;
             IntPtr fg = Native.GetForegroundWindow();
             if (fg == IntPtr.Zero || fg == hwnd) return false;
-            var sb = new StringBuilder(256);
-            Native.GetClassName(fg, sb, 256);
-            string c = sb.ToString();
-            if (c == "Progman" || c == "WorkerW" || c == "Shell_TrayWnd" || c == "XamlExplorerHostIslandWindow" || c == "Windows.UI.Core.CoreWindow") return false;
-            if ((Native.GetWindowLongPtr(fg, Native.GWL_STYLE).ToInt64() & Native.WS_CAPTION) == Native.WS_CAPTION) return false;
-            Native.RECT r;
-            if (!Native.GetWindowRect(fg, out r)) return false;
+            IntPtr mon = Native.MonitorFromWindow(fg, 2);
+            if (hwnd != IntPtr.Zero) return mon == Native.MonitorFromWindow(hwnd, 2);
             var mi = new Native.MONITORINFO();
             mi.cbSize = Marshal.SizeOf(typeof(Native.MONITORINFO));
-            IntPtr mon = Native.MonitorFromWindow(fg, 2);
-            if (!Native.GetMonitorInfo(mon, ref mi)) return false;
-            // Прячемся только от окна на том же мониторе, где стоит остров (а не обязательно на основном).
-            if (hwnd != IntPtr.Zero ? mon != Native.MonitorFromWindow(hwnd, 2) : (mi.dwFlags & 1) == 0) return false;
-            return r.L <= mi.rcMonitor.L && r.T <= mi.rcMonitor.T && r.R >= mi.rcMonitor.R && r.B >= mi.rcMonitor.B;
+            return Native.GetMonitorInfo(mon, ref mi) && (mi.dwFlags & 1) != 0;   // окна ещё нет — остров на основном мониторе
         }
 
         // ---- программы, в которых остров прячется (выбирает пользователь в настройках)
         bool appHide;
         public string TestHideApps;   // ключ --hideapps: список на один запуск, настройки не трогает
-        uint appHidePid; string appHideName = "";
+        uint frontPid; string frontName = "";
+
+        // Имя программы переднего окна (без «.exe»), "" — не узнали. Ищется заново, только когда сменился процесс: в .NET
+        // Process.ProcessName снимает список всех процессов и потоков системы, а спрашивают его по нескольку раз в секунду
+        // (HideAppInFront, UnreadTick — пока висит непрочитанное)
+        string FrontProcName(uint pid)
+        {
+            if (pid != frontPid)
+            {
+                frontPid = pid;
+                try { using (var p = System.Diagnostics.Process.GetProcessById((int)pid)) frontName = p.ProcessName; } catch { frontName = ""; }
+            }
+            return frontName;
+        }
 
         public static List<string> HideApps()
         {
@@ -10959,13 +11783,9 @@ namespace Kapsula
             uint pid;
             Native.GetWindowThreadProcessId(fg, out pid);
             if (pid == 0) return false;
-            if (pid != appHidePid)
-            {
-                appHidePid = pid;
-                try { appHideName = System.Diagnostics.Process.GetProcessById((int)pid).ProcessName; } catch { appHideName = ""; }
-            }
-            if (appHideName.Length == 0) return false;
-            foreach (string s in raw.Split('|')) if (string.Equals(s.Trim(), appHideName, StringComparison.OrdinalIgnoreCase)) return true;
+            string name = FrontProcName(pid);
+            if (name.Length == 0) return false;
+            foreach (string s in raw.Split('|')) if (string.Equals(s.Trim(), name, StringComparison.OrdinalIgnoreCase)) return true;
             return false;
         }
 
@@ -10973,6 +11793,7 @@ namespace Kapsula
         {
             pollN++;
             UpdateHover();
+            PassMouseTick();   // мимо острова — щелчки сквозь его тень
             StrokeTick();   // зверька гладят курсором?
             HuntTick();     // или курсор замер рядом — прыгнуть на него
             AwakeTick();    // «Не засыпать»: вышло время или садится батарея
@@ -11055,11 +11876,16 @@ namespace Kapsula
             // Vencord поставили, пока Kapsula работала (например, core.txt с карточки Maska), — уведомления XSOverlay
             // начинаем слушать без перезапуска. Раз в десять секунд; без Vencord Start только проверяет три папки
             if (tick % 20 == 13 && !DiscordBridge.Listening && DiscordBridge.Error == null) DiscordBridge.Start();
+            // Поток уведомлений Windows упал (служба уведомлений перезапустилась, вызов Windows бросил исключение) — через
+            // десять секунд поднимаем его снова, а не ждём перезапуска kapsula.txt; падает раз за разом — реже (NotifRetry).
+            // Остановленный нами (notifStop) и без доступа (notifDenied) — не трогаем
+            if (tick % 20 == 17 && ShowNotifications && !notifRunning && !notifStop && !notifDenied && NotifRetry(notifFails, unchecked(Environment.TickCount - notifFailAt))) StartNotifications();
             ExtrasTick();
             if (tick % 4 == 2) EarbudsTick();
             if (tick % 2 == 1) BatteryTick();   // батарея ноутбука: зарядка, «садится»
             HabitTick();                        // наряды за привычки: минуты музыки, карточка с обновкой
             if (tick % 4 == 1) BudsChipRefresh();   // раз в две секунды: так подключение наушников замечается почти сразу
+            if (mixerOpen && tick % 2 == 0) RenderMixer();   // микшер открыт — раз в секунду: новые программы, громкость, кто звучит
             UnreadTick();
             int cs = ClaudeStateNow();
             if (cs != claudeState) { claudeState = cs; if (!toastOn) RenderCompact(); SetTargets(); }
@@ -11068,6 +11894,7 @@ namespace Kapsula
             if (state != 3 && claudeNow != null && claudeNow.Answered) claudeNow = null;
             bool ah = HideAppInFront();
             if (ah != appHide) { appHide = ah; if (!ah) revealUntil = Environment.TickCount + 600; }
+            FollowTick();   // «Монитор → Где активное окно»: свёрнутый остров переходит туда, где вы работаете (Follow.cs)
             if (!fs && tick % 6 == 0 && hwnd != IntPtr.Zero && !snipActive && !libMenuOpen)   // меню плитки библиотеки — над островом
             {
                 Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
@@ -11080,11 +11907,7 @@ namespace Kapsula
             if (tick % 4 == 0) SystemTick();   // нагрузка для хаба и для строки в игре — только пока она кому-то видна (CoreHub.cs)
             if (tick % 2 == 1) PollDownloads();
             if (tick % 2 == 0) CheckReminders();
-            if (FollowWindows && tick % 4 == 0)
-            {
-                bool dark = IsDarkTheme();
-                if (dark != lastWinDark) { lastWinDark = dark; ApplyEffectiveTheme(); }
-            }
+            if (tick % 4 == 0) { WinThemeCheck(); GlassSysCheck(); }   // запасной опрос: обычно тему приносит сообщение Windows сразу (ThemeMessage)
             if (tick % 4 == 0)
             {
                 // индикаторы микрофона и камеры — по желанию («Настройки → Приватность»), по умолчанию выключены
@@ -11099,13 +11922,13 @@ namespace Kapsula
             {
                 timerEnd = DateTime.MinValue;
                 timerRinging = true;
-                System.Media.SystemSounds.Exclamation.Play();
+                if (CoreHub.RemindRoute("timer", QuietNow) == "card") PlayCue();   // при «Не беспокоить» — карточка без звука
                 SetTargets();
                 TimerDoneCard();
             }
 
             string q = Store.Get("cityQuery");
-            if (q != "" && unchecked(Environment.TickCount - weatherAt) > 30 * 60 * 1000) RefreshWeather(q);
+            if (q != "" && unchecked(Environment.TickCount - weatherAt) > WeatherEvery(netKnown, netOnline, weatherNoLink) * 60 * 1000) RefreshWeather(q);
 
             RenderCompact();
             if (expanded && page == PSystem) { RenderSystem(); if (tick % 6 == 0) RefreshControl(); }

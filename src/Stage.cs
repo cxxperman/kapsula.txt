@@ -96,7 +96,7 @@ namespace Kapsula
             stageHost.Visibility = stage ? Visibility.Visible : Visibility.Collapsed;
             miniLyrics.Root.Visibility = !stage && hasLyr ? Visibility.Visible : Visibility.Collapsed;
             lyricsBtn.Visibility = !stage && hasLyr ? Visibility.Visible : Visibility.Collapsed;
-            if (animate && was != stage && !ReducedMotion)
+            if (animate && was != stage && !Still)
             {
                 // переход: новый вид проявляется и чуть всплывает
                 FrameworkElement show = stage ? (FrameworkElement)stageHost : miniPlayer;
@@ -125,12 +125,26 @@ namespace Kapsula
         // Если в шрифте нет нужных букв (кириллицы, цифр), их подставляет Segoe UI.
         public static readonly string[] FontNames = { "Как в Windows", "Строгий", "С засечками", "Моноширинный", "Рукописный", "Другой…" };
         static readonly string[] FontFaces = { "", "Bahnschrift", "Georgia", "Cascadia Mono, Consolas", "Segoe Print" };
-        const string FontDefault = "Segoe UI Variable Display, Segoe UI";
 
-        static FontFamily FontFor(string face)
+        // «Как в Windows» — как в самой Windows 11: обычный текст начертанием Text, а заголовочное Display — только
+        // крупным числам от 20 точек (градусы погоды, заряд наушников: BigFont). Свой шрифт — везде один
+        public static string FaceFor(string face, bool big)
         {
             face = (face ?? "").Trim();
-            return new FontFamily(face.Length > 0 ? face + ", Segoe UI" : FontDefault);
+            return face.Length > 0 ? face + ", Segoe UI" : big ? DevTxt.Tokens.Font.Display : DevTxt.Tokens.Font.Text;
+        }
+
+        static FontFamily FontFor(string face) { return new FontFamily(FaceFor(face, false)); }
+
+        string fontFace = "";   // каким шрифтом сейчас набран остров (ключ «font» или KAPSULA_FONT)
+        FontFamily BigFont { get { return new FontFamily(FaceFor(fontFace, true)); } }
+
+        void SetIslandFont(string face)
+        {
+            fontFace = (face ?? "").Trim();
+            FontFamily = FontFor(fontFace);
+            if (wTemp != null) wTemp.FontFamily = BigFont;
+            if (budsPct != null) budsPct.FontFamily = BigFont;
         }
 
         public string IslandFont { get { return Store.Get("font"); } }
@@ -149,7 +163,7 @@ namespace Kapsula
         {
             if (face == null) return;
             if (save) Store.Set("font", face.Trim());
-            FontFamily = FontFor(face);
+            SetIslandFont(face);
             RenderCompact();
             SetTargets();   // ширина надписей в капсуле могла поменяться
         }

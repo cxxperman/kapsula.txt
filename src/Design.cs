@@ -4,7 +4,10 @@
 // Числа — в общих токенах dev.txt (Tokens.cs).
 using DevTxt;
 using System;
+using System.Collections.Generic;
 using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -244,11 +247,11 @@ namespace Kapsula
                 Margin = new Thickness(3, 0, 0, 0), RenderTransform = move, RenderTransformOrigin = new Point(0.5, 0.5)
             };
             knobX.X = on ? Travel : 0;
-            Root = new Border { Width = W, Height = H, CornerRadius = new CornerRadius(H / 2), BorderThickness = new Thickness(1), Child = knob, Focusable = true, SnapsToDevicePixels = true };
+            // Pressable — чтобы диктор его видел; имя ему даёт строка настроек (название строки)
+            Root = new Pressable { Width = W, Height = H, CornerRadius = new CornerRadius(H / 2), BorderThickness = new Thickness(1), Child = knob, SnapsToDevicePixels = true };
             Paint();
             Action toggle = delegate { on = !on; Paint(); Move(); changed(on); };
-            Root.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e) { e.Handled = true; toggle(); };
-            Root.KeyDown += delegate(object s, KeyEventArgs e) { if (e.Key == Key.Space || e.Key == Key.Enter) { e.Handled = true; toggle(); } };
+            A11y.Press(Root, toggle);   // щелчок срабатывает при отпускании, с клавиатуры — пробел и Enter
             Root.MouseEnter += delegate { Grow(1.17); };
             Root.MouseLeave += delegate { Grow(1); };
         }
@@ -268,6 +271,7 @@ namespace Kapsula
             Root.Background = on ? new SolidColorBrush(onColor) : new SolidColorBrush(Color.FromArgb(0x0F, 0xFF, 0xFF, 0xFF));
             Root.BorderBrush = on ? new SolidColorBrush(onColor) : dim;
             knob.Background = on ? new SolidColorBrush(l > 0.55 ? Color.FromArgb(0xE4, 0, 0, 0) : Colors.White) : dim;
+            AutomationProperties.SetItemStatus(Root, on ? "включено" : "выключено");   // диктор слышит, в каком положении переключатель
         }
 
         void Grow(double k)
@@ -283,6 +287,137 @@ namespace Kapsula
             double to = on ? Travel : 0;
             if (Reduced) { knobX.BeginAnimation(TranslateTransform.XProperty, null); knobX.X = to; return; }
             knobX.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(to, TimeSpan.FromMilliseconds(Tokens.Motion.FastMs)) { EasingFunction = new ExponentialEase { EasingMode = EasingMode.EaseOut, Exponent = 7 } });
+        }
+    }
+
+    // Кнопка, переключатель или ползунок окна настроек и приветствия — Border, который видит экранный диктор. У простого
+    // Border в этой сборке нет своего посредника для диктора (AutomationPeer): даже с именем диктор его не замечает.
+    // Здесь он есть: роль (Role), имя — AutomationProperties.Name, а если его нет — надпись внутри. Содержимое отдельно
+    // не читается: значок раздела или бегунок переключателя диктору ни к чему
+    class Pressable : Border
+    {
+        public AutomationControlType Role = AutomationControlType.Button;
+
+        protected override AutomationPeer OnCreateAutomationPeer() { return new Peer(this); }
+
+        class Peer : FrameworkElementAutomationPeer
+        {
+            public Peer(Pressable owner) : base(owner) { }
+            protected override AutomationControlType GetAutomationControlTypeCore() { return ((Pressable)Owner).Role; }
+            protected override List<AutomationPeer> GetChildrenCore() { return null; }
+            protected override string GetNameCore()
+            {
+                string n = AutomationProperties.GetName(Owner);
+                if (!string.IsNullOrEmpty(n)) return n;
+                TextBlock tb = A11y.FirstText(Owner);
+                return tb != null ? tb.Text : "";
+            }
+        }
+    }
+
+    // Окно настроек и приветствие с клавиатуры, как в Windows 11: Tab доходит до каждой кнопки, рамка фокуса видна, только
+    // пока работают с клавиатуры, Enter и пробел нажимают. Мышью кнопка срабатывает при отпускании и только если курсор
+    // ещё над ней: увели в сторону — передумали
+    static class A11y
+    {
+        public static void Press(FrameworkElement el, Action click)
+        {
+            el.Focusable = true;
+            var b = el as Border;
+            el.FocusVisualStyle = Ring(b != null ? b.CornerRadius.TopLeft : 4);
+            el.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e) { e.Handled = true; el.CaptureMouse(); };
+            el.MouseLeftButtonUp += delegate(object s, MouseButtonEventArgs e)
+            {
+                if (!el.IsMouseCaptured) return;
+                e.Handled = true;
+                Point p = e.GetPosition(el);
+                el.ReleaseMouseCapture();
+                if (Inside(p.X, p.Y, el.ActualWidth, el.ActualHeight)) click();
+            };
+            // зажатая клавиша не нажимает кнопку снова и снова
+            el.KeyDown += delegate(object s, KeyEventArgs e)
+            {
+                if (e.Key != Key.Enter && e.Key != Key.Space) return;
+                e.Handled = true;
+                if (!e.IsRepeat) click();
+            };
+        }
+
+        // Рамка фокуса Windows 11: белая в 2 точки снаружи, под ней тонкая тёмная — видна и на светлом, и на тёмном;
+        // скругление — как у самой кнопки плюс отступ рамки. Шаблон собирается в коде (FrameworkElementFactory), без XAML
+        static readonly Dictionary<double, Style> rings = new Dictionary<double, Style>();
+        static readonly Brush RingDark = Frozen(Color.FromArgb(0xB3, 0, 0, 0));
+
+        static Brush Frozen(Color c)
+        {
+            var b = new SolidColorBrush(c);
+            b.Freeze();
+            return b;
+        }
+
+        public static Style Ring(double radius)
+        {
+            Style s;
+            if (rings.TryGetValue(radius, out s)) return s;
+            var outer = new FrameworkElementFactory(typeof(Border));
+            outer.SetValue(FrameworkElement.MarginProperty, new Thickness(-3));
+            outer.SetValue(Border.CornerRadiusProperty, new CornerRadius(radius + 3));
+            outer.SetValue(Border.BorderThicknessProperty, new Thickness(2));
+            outer.SetValue(Border.BorderBrushProperty, Brushes.White);
+            outer.SetValue(UIElement.SnapsToDevicePixelsProperty, true);
+            var inner = new FrameworkElementFactory(typeof(Border));
+            inner.SetValue(Border.CornerRadiusProperty, new CornerRadius(radius + 1));
+            inner.SetValue(Border.BorderThicknessProperty, new Thickness(1));
+            inner.SetValue(Border.BorderBrushProperty, RingDark);
+            outer.AppendChild(inner);
+            s = new Style(typeof(Control));
+            s.Setters.Add(new Setter(Control.TemplateProperty, new ControlTemplate(typeof(Control)) { VisualTree = outer }));
+            s.Seal();
+            rings[radius] = s;
+            return s;
+        }
+
+        // Точка отпускания (в координатах кнопки) — над самой кнопкой
+        public static bool Inside(double x, double y, double w, double h)
+        {
+            return x >= 0 && y >= 0 && x <= w && y <= h;
+        }
+
+        // Стрелки в списке: следующий видимый элемент от from в сторону dir (+1 — вниз или вправо, −1 — вверх или влево).
+        // За край не уходит: дальше видимых нет — остаётся from
+        public static int Step(bool[] shown, int from, int dir)
+        {
+            for (int i = from + dir; i >= 0 && i < shown.Length; i += dir) if (shown[i]) return i;
+            return from;
+        }
+
+        // Список (разделы, варианты выбора) — одна остановка Tab, как в параметрах Windows: Tab снаружи попадает на выбранное
+        // (active), а не на первое; внутри списка ходят стрелками
+        public static void OneStop(Panel list, Func<UIElement> active)
+        {
+            KeyboardNavigation.SetTabNavigation(list, KeyboardNavigationMode.Once);
+            list.GotKeyboardFocus += delegate(object s, KeyboardFocusChangedEventArgs e)
+            {
+                var old = e.OldFocus as Visual;
+                if (old != null && list.IsAncestorOf(old)) return;   // ходят стрелками внутри
+                UIElement a = active();
+                if (a != null && a != e.NewFocus && a.IsVisible && list.IsAncestorOf(a)) a.Focus();
+            };
+        }
+
+        // Первая надпись внутри элемента — имя кнопки для диктора, если своего нет
+        public static TextBlock FirstText(DependencyObject d)
+        {
+            foreach (object c in LogicalTreeHelper.GetChildren(d))
+            {
+                var tb = c as TextBlock;
+                if (tb != null) return tb;
+                var cd = c as DependencyObject;
+                if (cd == null) continue;
+                tb = FirstText(cd);
+                if (tb != null) return tb;
+            }
+            return null;
         }
     }
 
@@ -356,6 +491,9 @@ namespace Kapsula
             double to = back ? 0 : -(overflow + Root.ActualWidth * 0.1 + 4);   // до конца, чтобы последняя буква вышла из затухания
             double ms = back ? 600 : Math.Max(900, -to / 32.0 * 1000);         // 32 точки в секунду — читать удобно
             var anim = new DoubleAnimation(to, TimeSpan.FromMilliseconds(ms)) { EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut } };
+            // Проезд длится секунды, и каждый его кадр — перерисовка всего прозрачного окна: на мониторе 144–180 Гц
+            // хватает 60 кадров в секунду (по умолчанию анимации идут на частоте монитора, Program.cs)
+            Timeline.SetDesiredFrameRate(anim, 60);
             // поехала — тает и левый край; вернулась к началу — снова только правый
             if (!back) box.OpacityMask = EdgeFade(Root.ActualWidth, true);
             else anim.Completed += delegate { if (overflow > 1) box.OpacityMask = EdgeFade(Root.ActualWidth, false); };

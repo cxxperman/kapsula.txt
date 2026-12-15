@@ -43,8 +43,9 @@ namespace Kapsula
         }
     }
 
-    // Заряд подключённых Bluetooth-наушников любой марки — тот, что Windows сама узнаёт от устройства
-    // (его же она показывает в «Параметрах»). Многие наушники его сообщают, но не все.
+    // Заряд подключённых Bluetooth-устройств — тот, что Windows сама узнаёт от устройства (его же она показывает
+    // в «Параметрах»). Наушники сообщают его по классическому Bluetooth, мыши, клавиатуры и геймпады Xbox — по
+    // Bluetooth LE; свойство у Windows одно и то же. Многие устройства его сообщают, но не все (DualSense — нет).
     static class BtBattery
     {
         [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
@@ -63,6 +64,8 @@ namespace Kapsula
         static readonly DEVPROPKEY KBattery = Key("104EA319-6EE2-4701-BD47-8DDBF425BBE5", 2);
         static readonly DEVPROPKEY KConnected = Key("83DA6326-97A6-4088-9453-A1923F573B29", 15);
         static readonly DEVPROPKEY KName = Key("a45c254e-df1c-4efd-8020-67d146a850e0", 14);
+        static readonly DEVPROPKEY KClass = Key("2BD67D8B-8BEB-48D5-87E0-6CDA3428040A", 10);      // класс устройства Bluetooth
+        static readonly DEVPROPKEY KClassOld = Key("2BD67D8B-8BEB-48D5-87E0-6CDA3428040A", 4);   // он же под прежним номером
 
         static byte[] Prop(uint dev, DEVPROPKEY key)
         {
@@ -74,47 +77,127 @@ namespace Kapsula
             return CM_Get_DevNode_Property(dev, ref k, out type, buf, ref size, 0) == 0 ? buf : null;
         }
 
-        // Audio — у устройства есть службы звука (A2DP, громкая связь, гарнитура): наушники или колонка, а не телефон, геймпад или клавиатура
-        public class Device { public string Name = ""; public int Battery = -1; public bool Connected, Audio; }
+        // Audio — у устройства есть службы звука (A2DP, громкая связь, гарнитура): наушники или колонка, а не телефон, геймпад или клавиатура.
+        // Kind — что это за устройство (BtBattery.Kind): "gamepad", "mouse", "keyboard", "phone" или "" — не знаем.
+        // Classic — у устройства есть узлы классического Bluetooth (BtBattery.Merge)
+        public class Device { public string Name = "", Kind = ""; public int Battery = -1; public bool Connected, Audio, Classic; public uint Class; }
 
-        // Подключённые сейчас Bluetooth-устройства (классический Bluetooth) с зарядом, если он известен
+        // Узлы устройств одного перечислителя Windows («BTHENUM», «BTHLE»), только присутствующие
+        static string[] Ids(string enumerator)
+        {
+            uint len;
+            if (CM_Get_Device_ID_List_Size(out len, enumerator, 0x1 | 0x100) != 0 || len < 2 || len > 1000000) return new string[0];   // по перечислителю, только присутствующие
+            var buf = new char[len];
+            if (CM_Get_Device_ID_List(enumerator, buf, len, 0x1 | 0x100) != 0) return new string[0];
+            return new string(buf).Split(new char[] { '\0' }, StringSplitOptions.RemoveEmptyEntries);
+        }
+
+        // Подключённые сейчас Bluetooth-устройства (классический Bluetooth и Bluetooth LE) с зарядом, если он известен
         public static List<Device> Connected()
         {
             var list = new List<Device>();
+            var byName = Groups();
             try
             {
-                uint len;
-                if (CM_Get_Device_ID_List_Size(out len, "BTHENUM", 0x1 | 0x100) != 0 || len < 2 || len > 1000000) return list;   // по перечислителю, только присутствующие
-                var buf = new char[len];
-                if (CM_Get_Device_ID_List("BTHENUM", buf, len, 0x1 | 0x100) != 0) return list;
-                var byName = new Dictionary<string, Device>();
-                foreach (string id in new string(buf).Split(new char[] { '\0' }, StringSplitOptions.RemoveEmptyEntries))
-                {
-                    uint dev;
-                    if (CM_Locate_DevNode(out dev, id, 0) != 0) continue;
-                    byte[] nameBytes = Prop(dev, KName);
-                    string name = nameBytes == null ? "" : System.Text.Encoding.Unicode.GetString(nameBytes).TrimEnd('\0');
-                    byte[] bat = Prop(dev, KBattery);
-                    byte[] con = Prop(dev, KConnected);
-                    bool connected = con != null && con.Length > 0 && con[0] != 0;
-                    int battery = bat != null && bat.Length > 0 && bat[0] <= 100 ? bat[0] : -1;
-                    // Служба звука видна по номеру узла: A2DP-приёмник, громкая связь, гарнитура. У телефонов, геймпадов и клавиатур их нет.
-                    string up = id.ToUpperInvariant();
-                    bool audio = up.Contains("{0000110B-") || up.Contains("{0000111E-") || up.Contains("{00001108-") || up.Contains("{00001131-");
-                    if (!connected && battery < 0 && !audio) continue;   // узел службы звука нужен ради признака, даже если сам он не «подключён»
-                    // У одного устройства несколько узлов (само устройство, гарнитура, управление): склеиваем по началу имени
-                    string key = name;
-                    foreach (string cut in new string[] { " Hands-Free", " Avrcp", " AVRCP", " Stereo", " Hands-free" }) { int i = key.IndexOf(cut, StringComparison.OrdinalIgnoreCase); if (i > 0) key = key.Substring(0, i); }
-                    Device d;
-                    if (!byName.TryGetValue(key, out d)) { d = new Device { Name = key }; byName[key] = d; }
-                    if (connected) d.Connected = true;
-                    if (battery >= 0) d.Battery = battery;
-                    if (audio) d.Audio = true;
-                }
-                foreach (Device d in byName.Values) if (d.Connected && d.Name.Length > 0) list.Add(d);
+                foreach (string id in Ids("BTHENUM")) Take(byName, id, false);
+                // Bluetooth LE: мыши, клавиатуры, геймпады Xbox. Берём только узлы самих устройств (BTHLE\DEV_…), не их служб.
+                // После классических: узел LE двухрежимных наушников смотрит, есть ли у них классические узлы (Merge)
+                foreach (string id in Ids("BTHLE")) if (id.StartsWith("BTHLE\\DEV_", StringComparison.OrdinalIgnoreCase)) Take(byName, id, true);
             }
             catch { }
+            foreach (Device d in byName.Values)
+            {
+                if (!d.Connected || d.Name.Length == 0) continue;
+                if (AudioClass(d.Class)) d.Audio = true;   // класс «звук и видео»: наушники и колонки, даже если узел службы звука назван иначе
+                d.Kind = Kind(d.Class, d.Name);
+                list.Add(d);
+            }
             return list;
+        }
+
+        static bool AudioClass(uint cls) { return ((cls >> 8) & 0x1F) == 0x04; }
+
+        // Группы узлов по имени (Merge) — без учёта регистра: узел LE двухрежимных наушников бывает назван заглавными
+        // («LE-BOSE QC35 II» при классическом «Bose QC35 II»), и это то же устройство, а не второе без звука
+        public static Dictionary<string, Device> Groups() { return new Dictionary<string, Device>(StringComparer.OrdinalIgnoreCase); }
+
+        static void Take(Dictionary<string, Device> byName, string id, bool le)
+        {
+            uint dev;
+            if (CM_Locate_DevNode(out dev, id, 0) != 0) return;
+            byte[] nameBytes = Prop(dev, KName);
+            string name = nameBytes == null ? "" : System.Text.Encoding.Unicode.GetString(nameBytes).TrimEnd('\0');
+            byte[] bat = Prop(dev, KBattery);
+            byte[] con = Prop(dev, KConnected);
+            bool connected = con != null && con.Length > 0 && con[0] != 0;
+            int battery = bat != null && bat.Length > 0 && bat[0] <= 100 ? bat[0] : -1;
+            // Служба звука видна по номеру узла: A2DP-приёмник, громкая связь, гарнитура. У телефонов, геймпадов и клавиатур их нет.
+            string up = id.ToUpperInvariant();
+            bool audio = !le && (up.Contains("{0000110B-") || up.Contains("{0000111E-") || up.Contains("{00001108-") || up.Contains("{00001131-"));
+            byte[] cb = Prop(dev, KClass) ?? Prop(dev, KClassOld);   // класс записан у узла самого устройства, у служб его нет
+            uint cls = cb != null && cb.Length >= 4 ? BitConverter.ToUInt32(cb, 0) : 0;
+            Merge(byName, name, le, connected, battery, audio, cls);
+        }
+
+        // Узел устройства — в его группу. У одного устройства несколько узлов (само устройство, гарнитура, управление,
+        // узел LE): склеиваем по началу имени (GroupName). Узлы LE идут после классических (Connected).
+        // У двухрежимных наушников узел LE бывает «подключён», когда сами наушники играют с телефона или звук в Windows
+        // отключён. Поэтому у звукового устройства с классическими узлами (служба звука или класс «звук и видео») подключено
+        // ли оно, решают только классические узлы, а заряд от LE берётся, лишь когда они подключены и заряда не дали.
+        // Мыши, клавиатуры и геймпады Xbox — устройства LE, и у них узел LE решает всё, даже если когда-то их подключали
+        // по классическому Bluetooth.
+        // Классический узел записывается в группу, даже если сам ничего не сообщает: по нему узел LE узнаёт двухрежимные
+        // наушники. cls — класс устройства у этого узла, 0 — нет. Возвращает группу узла; null — узел не в счёт
+        public static Device Merge(Dictionary<string, Device> byName, string name, bool le, bool connected, int battery, bool audio, uint cls)
+        {
+            if (le && !connected) return null;   // у отключённого устройства LE заряд мог остаться прежним — не берём его
+            string key = GroupName(name);
+            Device d;
+            if (!byName.TryGetValue(key, out d)) { d = new Device { Name = key }; byName[key] = d; }
+            if (d.Class == 0) d.Class = cls;
+            if (!le) d.Classic = true;
+            else if (d.Classic && (d.Audio || AudioClass(d.Class)))
+            {
+                if (battery >= 0 && d.Battery < 0 && d.Connected) d.Battery = battery;
+                return d;
+            }
+            if (connected) d.Connected = true;
+            if (battery >= 0) d.Battery = battery;
+            if (audio) d.Audio = true;   // узел службы звука нужен ради признака, даже если сам он не «подключён»
+            return d;
+        }
+
+        // Имя устройства без названия службы и пометки LE: «Sony WH-1000XM4 Hands-Free AG» и «LE_WH-1000XM4» — одно устройство.
+        // У наушников Apple служба звука называется «AirPods Max - Find My» — и это те же наушники (как в BtAudio.Clean)
+        public static string GroupName(string name)
+        {
+            string key = name ?? "";
+            foreach (string cut in new string[] { " Hands-Free", " Avrcp", " AVRCP", " Stereo", " Hands-free", " - Find My" }) { int i = key.IndexOf(cut, StringComparison.OrdinalIgnoreCase); if (i > 0) key = key.Substring(0, i); }
+            // у двухрежимных наушников есть ещё узел Bluetooth LE: «LE-Bose QC35 II», «LE_WH-1000XM4», «Galaxy Buds2 Pro LE»
+            if (key.Length > 3 && (key.StartsWith("LE-", StringComparison.Ordinal) || key.StartsWith("LE_", StringComparison.Ordinal))) key = key.Substring(3);
+            if (key.Length > 3 && key.EndsWith(" LE", StringComparison.Ordinal)) key = key.Substring(0, key.Length - 3);
+            return key.Trim();
+        }
+
+        // Что это за устройство: по классу Bluetooth (у классического Bluetooth он есть), а у Bluetooth LE — по имени.
+        // "gamepad", "mouse", "keyboard", "phone" или "" — не знаем (тогда значок — просто Bluetooth)
+        public static string Kind(uint cls, string name)
+        {
+            uint major = (cls >> 8) & 0x1F, minor = (cls >> 2) & 0x3F;
+            if (major == 0x05)   // периферия: клавиатура и мышь — старшие два бита младшего класса, джойстик и геймпад — младшие четыре
+            {
+                uint sub = minor & 0x0F, ptr = minor >> 4;
+                if (sub == 1 || sub == 2) return "gamepad";
+                if (ptr == 1 || ptr == 3) return "keyboard";
+                if (ptr == 2) return "mouse";
+            }
+            if (major == 0x02) return "phone";
+            if (major != 0 && major != 0x1F) return "";   // компьютер, наушники и прочее — класс известен, и это не они
+            string n = (name ?? "").ToLowerInvariant();
+            foreach (string w in new string[] { "controller", "gamepad", "геймпад", "джойстик", "joy-con", "dualsense", "dualshock" }) if (n.Contains(w)) return "gamepad";
+            foreach (string w in new string[] { "mouse", "мышь", "trackball", "mx master", "mx anywhere", "mx ergo" }) if (n.Contains(w)) return "mouse";
+            foreach (string w in new string[] { "keyboard", "клавиатура", "keys" }) if (n.Contains(w)) return "keyboard";
+            return "";
         }
     }
 
@@ -124,7 +207,6 @@ namespace Kapsula
         static EarbudsState state;
         static readonly object gate = new object();
         public static volatile string Error;
-        public static bool TestActive;
         static int lastTry;   // когда в последний раз перезапускали слушатель
 
         public static bool Enabled { get { return Store.Get("earbuds") != "0"; } }
@@ -203,21 +285,31 @@ namespace Kapsula
             return s;
         }
 
+        // Один текст на оба пути: слушатель остановился сам (Stopped) или не запустился (исключение в Start)
+        const string Off = "Bluetooth выключен или недоступен";
+        static readonly HashSet<int> logged = new HashSet<int>();   // коды ошибок запуска, уже записанные в журнал за этот сеанс
+
+        // Обычное состояние Bluetooth, а не ошибка программы: устройство не готово (выключен, радио просыпается) или не
+        // подключено. Пользователь видит его в команде «наушники», в журнал оно не пишется
+        public static bool Expected(int hr)
+        {
+            return hr == unchecked((int)0x800710DF) || hr == unchecked((int)0x8007048F);
+        }
+
         public static void Start()
         {
             lock (gate)
             {
                 if (watcher != null || !Enabled) return;
-                string was = Error;
                 try
                 {
                     var w = new BluetoothLEAdvertisementWatcher();
-                    w.ScanningMode = TestActive ? BluetoothLEScanningMode.Active : BluetoothLEScanningMode.Passive;   // обычно только слушаем
+                    w.ScanningMode = BluetoothLEScanningMode.Passive;   // только слушаем
                     w.AdvertisementFilter.Advertisement.ManufacturerData.Add(new BluetoothLEManufacturerData { CompanyId = 0x004C });
                     w.Received += OnReceived;
                     w.Stopped += delegate(BluetoothLEAdvertisementWatcher sender, BluetoothLEAdvertisementWatcherStoppedEventArgs e)
                     {
-                        if (e.Error != Windows.Devices.Bluetooth.BluetoothError.Success) Error = "Bluetooth выключен или недоступен";
+                        if (e.Error != Windows.Devices.Bluetooth.BluetoothError.Success) Error = Off;
                     };
                     Error = null;   // до запуска: выключенный Bluetooth может сообщить об ошибке сразу, и её нельзя стереть
                     w.Start();
@@ -225,8 +317,10 @@ namespace Kapsula
                 }
                 catch (Exception ex)
                 {
-                    Error = "Bluetooth недоступен";
-                    if (was != Error) Store.LogError("наушники", ex);   // повторные попытки раз в 15 секунд не засоряют журнал
+                    Error = Off;
+                    // Повторные попытки раз в 15 секунд журнал не засоряют: каждый код ошибки — не больше раза за сеанс,
+                    // а «устройство не готово» — никогда
+                    if (!Expected(ex.HResult) && logged.Add(ex.HResult)) Store.LogError("наушники", ex);
                 }
             }
         }

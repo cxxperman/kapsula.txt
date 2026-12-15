@@ -34,6 +34,7 @@ namespace Kapsula
         public readonly Canvas Root;
         public readonly List<Item> Items = new List<Item>();
         public bool Editing { get; private set; }
+        public static bool Still;   // «Меньше движения» или анимации Windows выключены — блоки в правке не качаются (IslandWindow.ApplyMotion)
         // Высота полоски правки: спрятанных блоков много — их кнопки встают во второй ряд, и остров растёт под неё
         public double TrayHeight { get { return tray.ActualHeight; } }
         public Action Changed;          // раскладка поменялась
@@ -328,12 +329,14 @@ namespace Kapsula
                 if (!on) { it.Overlay = null; it.El.RenderTransform = null; it.Wiggle = null; continue; }
                 it.Overlay = MakeOverlay(it);
                 overlayLayer.Children.Add(it.Overlay);
+                if (Still) continue;
                 // блоки еле заметно покачиваются, как значки на телефоне; крупные — меньше, чтобы не рябило
                 it.Wiggle = new RotateTransform(0);
                 it.El.RenderTransformOrigin = new Point(0.5, 0.5); it.El.RenderTransform = it.Wiggle;
                 it.Overlay.RenderTransformOrigin = new Point(0.5, 0.5); it.Overlay.RenderTransform = it.Wiggle;
                 double amp = Math.Max(0.25, Math.Min(1.1, 70 / Math.Max(1, Math.Max(it.El.Width, it.El.Height))));
                 var a = new DoubleAnimation(-amp, amp, TimeSpan.FromMilliseconds(170 + (it.Id.GetHashCode() & 63))) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new SineEase() };
+                Timeline.SetDesiredFrameRate(a, 60);   // качается всё время правки — частота монитора (до 180 Гц) ему ни к чему
                 it.Wiggle.BeginAnimation(RotateTransform.AngleProperty, a);
             }
             tray.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
